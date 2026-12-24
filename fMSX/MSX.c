@@ -177,6 +177,9 @@ uint8_t VDPData;                      /* VDP data buffer        */
 uint8_t PLatch;                       /* Palette buffer         */
 uint8_t ALatch;                       /* Address buffer         */
 int  Palette[16];                  /* Current palette        */
+static uint8_t Drawing;               /* 1: In the active area  */
+static uint8_t BFlag,BCount;          /* TEXT80 blink state     */
+static uint8_t ACount;                /* Autofire counter       */
 
 /** Cheat entries ********************************************/
 int MCFCount     = 0;              /* Size of MCFEntries[]   */
@@ -914,6 +917,7 @@ int ResetMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
   /* Reset VDP */
   memcpy(VDP,VDPInit,sizeof(VDP));
   memcpy(VDPStatus,VDPSInit,sizeof(VDPStatus));
+  ResetVDPEngine();
 
   /* Reset keyboard */
   memset((void *)KeyState,0xFF,16);
@@ -945,6 +949,8 @@ int ResetMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
   ScanLine=0;                           /* Current scanline */
   VDPData=NORAM;                        /* VDP data buffer  */
   JoyState=0;                           /* Joystick state   */
+  Drawing=0;                            /* Not drawing yet  */
+  BFlag=BCount=ACount=0;                /* Blink, autofire  */
 
   /* Set "V9958" VDP version for MSX2+ */
   if(MODEL(MSX_MSX2P)) VDPStatus[1]|=0x04;
@@ -1994,11 +2000,7 @@ uint8_t RTCIn(uint8_t R)
 /*************************************************************/
 uint16_t LoopZ80(Z80 *R)
 {
-  static uint8_t BFlag=0;
-  static uint8_t BCount=0;
   static int  UCount=0;
-  static uint8_t ACount=0;
-  static uint8_t Drawing=0;
   int J;
 
   /* Flip HRefresh bit */
@@ -3280,6 +3282,10 @@ int LoadMCF(const char *Name)
   if(Size+(DataSize)>MaxSize) return(0); \
   else Size+=(DataSize)
 
+/* Marks the V9938 command engine's state, the last part of a  */
+/* state; states saved before it was added end without it      */
+static const uint8_t VDPEngineTag[4] = { 'V','D','P','E' };
+
 /** SaveState() **********************************************/
 /** Save emulation state to a memory buffer. Returns size   **/
 /** on success, 0 on failure.                               **/
@@ -3288,6 +3294,7 @@ unsigned int SaveState(unsigned char *Buf,unsigned int MaxSize)
 {
   unsigned int State[256],Size;
   int J,I,K;
+  uint8_t Loop[6];
 
   /* No data written yet */
   Size = 0;
@@ -3354,6 +3361,22 @@ unsigned int SaveState(unsigned char *Buf,unsigned int MaxSize)
     SaveDATA(SCCIRAM,16*0x2000);
   SaveSTRUCT(OPLL_NukeYKT);
 
+  /* V9938 command engine (the operation in progress), the    */
+  /* joystick latch and the LoopZ80() counters, last and      */
+  /* behind a tag, so that a state saved without them still   */
+  /* loads (see LoadState())                                  */
+  SaveDATA(VDPEngineTag,4);
+  if(!(J=SaveVDPEngine(Buf+Size,MaxSize-Size))) return(0);
+  Size+=J;
+  SaveSTRUCT(JoyState);
+  Loop[0] = Drawing;
+  Loop[1] = BFlag;
+  Loop[2] = BCount;
+  Loop[3] = ACount;
+  Loop[4] = XFGColor;
+  Loop[5] = XBGColor;
+  SaveARRAY(Loop);
+
   /* Return amount of data written */
   return(Size);
 }
@@ -3366,6 +3389,7 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
 {
   int State[256],J,I,K;
   unsigned int Size;
+  uint8_t Loop[6],HaveLoop;
 
   /* No data read yet */
   Size = 0;
@@ -3385,6 +3409,27 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   if (!(Mode&MSX_NO_MEGARAM) && SCCIRAM)
     LoadDATA(SCCIRAM,16*0x2000);
   LoadSTRUCT(OPLL_NukeYKT);
+
+  /* V9938 command engine, joystick latch and LoopZ80()        */
+  /* counters, if the state has them. Without them the operation in progress, if any, is  */
+  /* lost: stop the engine, so that whatever it was running    */
+  /* before the load does not draw into the restored VRAM, and */
+  /* clear CE, so that software waiting for the lost operation */
+  /* to finish does not wait for ever.                         */
+  HaveLoop = 0;
+  if((Size+4<=MaxSize)&&!memcmp(Buf+Size,VDPEngineTag,4)
+   &&(J=LoadVDPEngine(Buf+Size+4,MaxSize-Size-4)))
+  {
+    Size+=4+J;
+    LoadSTRUCT(JoyState);
+    LoadARRAY(Loop);
+    HaveLoop = 1;
+  }
+  else
+  {
+    ResetVDPEngine();
+    VDPStatus[2]&=0xFE;
+  }
 
   /* Parse hardware state */
   J=0;
@@ -3474,6 +3519,18 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   BGColor  = VDP[7]&0x0F;
   XFGColor = FGColor;
   XBGColor = BGColor;
+
+  /* Without this, a stale Drawing flag loses the next VBlank */
+  Drawing  = ScanLine<(ScanLines212? 212:192);
+  if(HaveLoop)
+  {
+    Drawing  = Loop[0];
+    BFlag    = Loop[1];
+    BCount   = Loop[2];
+    ACount   = Loop[3];
+    XFGColor = Loop[4];
+    XBGColor = Loop[5];
+  }
 
   /* All sound channels could have been changed */
   PSG.Changed     = (1<<AY8910_CHANNELS)-1;

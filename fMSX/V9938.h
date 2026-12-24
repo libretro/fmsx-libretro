@@ -35,4 +35,23 @@ uint8_t VDPDraw(uint8_t Op);
 /*************************************************************/
 void LoopVDP(void);
 
+/** SaveVDPEngine() ******************************************/
+/** Save the state of the command engine - the operation in **/
+/** progress, if any - to a buffer. Returns the size used,  **/
+/** or 0 if it does not fit.                                **/
+/*************************************************************/
+unsigned int SaveVDPEngine(uint8_t *Buf,unsigned int MaxSize);
+
+/** LoadVDPEngine() ******************************************/
+/** Restore the command engine from a SaveVDPEngine()       **/
+/** buffer. Returns the size read, or 0 (engine untouched)  **/
+/** if the buffer is short or does not hold a valid state.  **/
+/*************************************************************/
+unsigned int LoadVDPEngine(const uint8_t *Buf,unsigned int MaxSize);
+
+/** ResetVDPEngine() *****************************************/
+/** Stop the command engine, ending any operation.          **/
+/*************************************************************/
+void ResetVDPEngine(void);
+
 #endif /* V9938_H */

@@ -614,7 +614,7 @@ void LmmcEngine(void)
   if ((VDPStatus[2]&0x80)!=0x80) {
     uint8_t SM=ScrMode-5;
 
-    VDPStatus[7]=VDP[44]&=Mask[SM];
+    VDPStatus[7]=VDP[44]&=Mask[SM&3]; /* ScrMode may have changed */
     VDP_PSET(SM, MMC.ADX, MMC.DY, VDP[44], MMC.LO);
     VdpOpsCnt-=GetVdpTimingValue(lmmv_timing);
     VDPStatus[2]|=0x80;
@@ -853,7 +853,7 @@ uint8_t VDPDraw(uint8_t Op)
   int SM;
 
   /* V9938 ops only work in SCREENs 5-8 */
-  if (ScrMode<5)
+  if (ScrMode<5 || ScrMode>8)
     return(0);
 
   SM = ScrMode-5;         /* Screen mode index 0..3  */
@@ -982,3 +982,65 @@ void LoopVDP(void)
   }
 }
 
+/** The engines, numbered as a saved state numbers them -  **/
+/** 0 is "no operation running". Append only.               **/
+static void (* const VdpEngines[])(void) =
+{
+  0,SrchEngine,LineEngine,LmmvEngine,LmmmEngine,LmcmEngine,
+  LmmcEngine,HmmvEngine,HmmmEngine,YmmmEngine,HmmcEngine
+};
+#define VDP_ENGINES ((int)(sizeof(VdpEngines)/sizeof(VdpEngines[0])))
+
+/** SaveVDPEngine() ******************************************/
+/** Save the state of the command engine - the operation in **/
+/** progress, if any - to a buffer. Returns the size used,  **/
+/** or 0 if it does not fit.                                **/
+/*************************************************************/
+unsigned int SaveVDPEngine(uint8_t *Buf,unsigned int MaxSize)
+{
+  int32_t E,Ops;
+  unsigned int Size = sizeof(MMC)+2*sizeof(int32_t);
+
+  if(Size>MaxSize) return(0);
+
+  /* Which engine runs, as an index: a pointer would not survive */
+  /* a restart of the program                                     */
+  for(E=VDP_ENGINES-1;E>0;--E)
+    if(VdpEngines[E]==VdpEngine) break;
+  Ops = VdpOpsCnt;
+
+  memcpy(Buf,&MMC,sizeof(MMC));
+  memcpy(Buf+sizeof(MMC),&Ops,sizeof(Ops));
+  memcpy(Buf+sizeof(MMC)+sizeof(Ops),&E,sizeof(E));
+  return(Size);
+}
+
+/** LoadVDPEngine() ******************************************/
+/** Restore the command engine from a SaveVDPEngine()       **/
+/** buffer. Returns the size read, or 0 (engine untouched)  **/
+/** if the buffer is short or does not hold a valid state.  **/
+/*************************************************************/
+unsigned int LoadVDPEngine(const uint8_t *Buf,unsigned int MaxSize)
+{
+  int32_t E,Ops;
+  unsigned int Size = sizeof(MMC)+2*sizeof(int32_t);
+
+  if(Size>MaxSize) return(0);
+  memcpy(&Ops,Buf+sizeof(MMC),sizeof(Ops));
+  memcpy(&E,Buf+sizeof(MMC)+sizeof(Ops),sizeof(E));
+  if((E<0)||(E>=VDP_ENGINES)) return(0);
+
+  memcpy(&MMC,Buf,sizeof(MMC));
+  VdpOpsCnt = Ops;
+  VdpEngine = VdpEngines[E];
+  return(Size);
+}
+
+/** ResetVDPEngine() *****************************************/
+/** Stop the command engine, ending any operation.          **/
+/*************************************************************/
+void ResetVDPEngine(void)
+{
+  VdpEngine = 0;
+  VdpOpsCnt = 1;
+}
