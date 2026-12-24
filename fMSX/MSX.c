@@ -3280,6 +3280,10 @@ int LoadMCF(const char *Name)
   if(Size+(DataSize)>MaxSize) return(0); \
   else Size+=(DataSize)
 
+/* Marks the V9938 command engine's state, the last part of a  */
+/* state; states saved before it was added end without it      */
+static const uint8_t VDPEngineTag[4] = { 'V','D','P','E' };
+
 /** SaveState() **********************************************/
 /** Save emulation state to a memory buffer. Returns size   **/
 /** on success, 0 on failure.                               **/
@@ -3354,6 +3358,14 @@ unsigned int SaveState(unsigned char *Buf,unsigned int MaxSize)
     SaveDATA(SCCIRAM,16*0x2000);
   SaveSTRUCT(OPLL_NukeYKT);
 
+  /* V9938 command engine (the operation in progress) and the */
+  /* joystick latch, last and behind a tag, so that a state   */
+  /* saved without them still loads (see LoadState())         */
+  SaveDATA(VDPEngineTag,4);
+  if(!(J=SaveVDPEngine(Buf+Size,MaxSize-Size))) return(0);
+  Size+=J;
+  SaveSTRUCT(JoyState);
+
   /* Return amount of data written */
   return(Size);
 }
@@ -3385,6 +3397,24 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   if (!(Mode&MSX_NO_MEGARAM) && SCCIRAM)
     LoadDATA(SCCIRAM,16*0x2000);
   LoadSTRUCT(OPLL_NukeYKT);
+
+  /* V9938 command engine and joystick latch, if the state has */
+  /* them. Without them the operation in progress, if any, is  */
+  /* lost: stop the engine, so that whatever it was running    */
+  /* before the load does not draw into the restored VRAM, and */
+  /* clear CE, so that software waiting for the lost operation */
+  /* to finish does not wait for ever.                         */
+  if((Size+4<=MaxSize)&&!memcmp(Buf+Size,VDPEngineTag,4)
+   &&(J=LoadVDPEngine(Buf+Size+4,MaxSize-Size-4)))
+  {
+    Size+=4+J;
+    LoadSTRUCT(JoyState);
+  }
+  else
+  {
+    ResetVDPEngine();
+    VDPStatus[2]&=0xFE;
+  }
 
   /* Parse hardware state */
   J=0;
