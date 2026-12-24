@@ -19,9 +19,48 @@ static void  Sprites(uint8_t Y,uint16_t *Line);
 static void  ColorSprites(uint8_t Y,uint8_t *ZBuf);
 static uint16_t *RefreshBorder(uint8_t Y,uint16_t C);
 static void  ClearLine(uint16_t *P,uint16_t C);
-static uint16_t YJKColor(int Y,int J,int K);
 
 extern void PutImage(void);
+
+/** PATTERN8() ***********************************************/
+/** Draw 8 pixels of a pattern K at P, in color FC where a  **/
+/** bit is set and BC where it is not.                      **/
+/*************************************************************/
+#if defined(__x86_64__)||defined(_M_X64)||defined(__aarch64__)||defined(_M_ARM64)
+static const uint16_t Nibble4[16][4] =
+{
+  { 0,0,0,0 },          { 0,0,0,0xFFFF },
+  { 0,0,0xFFFF,0 },     { 0,0,0xFFFF,0xFFFF },
+  { 0,0xFFFF,0,0 },     { 0,0xFFFF,0,0xFFFF },
+  { 0,0xFFFF,0xFFFF,0 },{ 0,0xFFFF,0xFFFF,0xFFFF },
+  { 0xFFFF,0,0,0 },     { 0xFFFF,0,0,0xFFFF },
+  { 0xFFFF,0,0xFFFF,0 },{ 0xFFFF,0,0xFFFF,0xFFFF },
+  { 0xFFFF,0xFFFF,0,0 },{ 0xFFFF,0xFFFF,0,0xFFFF },
+  { 0xFFFF,0xFFFF,0xFFFF,0 },{ 0xFFFF,0xFFFF,0xFFFF,0xFFFF }
+};
+
+static INLINE void Pattern8(uint16_t *P,uint8_t K,uint16_t FC,uint16_t BC)
+{
+  uint64_t B = BC*(uint64_t)0x0001000100010001;
+  uint64_t X = B^(FC*(uint64_t)0x0001000100010001);
+  uint64_t M[2];
+
+  memcpy(&M[0],Nibble4[K>>4],8);
+  memcpy(&M[1],Nibble4[K&0x0F],8);
+  M[0] = B^(X&M[0]);
+  M[1] = B^(X&M[1]);
+  memcpy(P,M,16);
+}
+#define PATTERN8(P,K,FC,BC) Pattern8(P,K,FC,BC)
+#else
+#define PATTERN8(P,K,FC,BC) \
+  do { \
+    P[0]=K&0x80? FC:BC;P[1]=K&0x40? FC:BC; \
+    P[2]=K&0x20? FC:BC;P[3]=K&0x10? FC:BC; \
+    P[4]=K&0x08? FC:BC;P[5]=K&0x04? FC:BC; \
+    P[6]=K&0x02? FC:BC;P[7]=K&0x01? FC:BC; \
+  } while(0)
+#endif
 
 /** ClearLine() **********************************************/
 /** Clear 256 uint16_ts from P with color C.                   **/
@@ -37,21 +76,39 @@ static void ClearLine(uint16_t *P,uint16_t C)
 /** Given a color in YJK format, return the corresponding   **/
 /** palette entry.                                          **/
 /*************************************************************/
+#define YJK_BIAS 96 /* 5*Y-2*J-K is at least -93 */
+static uint16_t YJKRed[YJK_BIAS],YJKGreen[YJK_BIAS]; /* Y+J+32, Y+K+32  */
+static uint16_t YJKBlue[YJK_BIAS+256];               /* 5*Y-2*J-K+BIAS  */
+
 static INLINE uint16_t YJKColor(int Y,int J,int K)
 {
+  return(YJKRed[Y+J+32]|YJKGreen[Y+K+32]|YJKBlue[5*Y-2*J-K+YJK_BIAS]);
+}
+
+/** InitYJK() ************************************************/
+/** Fill the tables for YJKColor().                         **/
+/*************************************************************/
+static void InitYJK(void)
+{
+  int J,C;
+
   // See http://map.grauw.nl/articles/yjk/
   // YJK566 (17 bits of information, 131072 values) translates to RGB555 (15 bits, 32768 values)
-  int R=(Y+J)<<3;
-  int G=(Y+K)<<3;
-  int B=(5*Y-2*J-K)<<1;
-
   // .. but because of overlapping & clipping that results in 16384 + 2884 = 19268 distinct colours
   // (SCREEN10+11 YJK466, 16bits: 8192 + 4307 = 12499, plus 16 palette colours)
-  R=R<0? 0:R>255? 255:R;
-  G=G<0? 0:G>255? 255:G;
-  B=B<0? 0:B>255? 255:B;
-
-  return PIXEL(R,G,B);
+  for(J=0;J<YJK_BIAS;++J)
+  {
+    C = J<32? 0:(J-32)<<3;
+    C = C>255? 255:C;
+    YJKRed[J]   = PIXEL(C,0,0);
+    YJKGreen[J] = PIXEL(0,C,0);
+  }
+  for(J=0;J<YJK_BIAS+256;++J)
+  {
+    C = J<YJK_BIAS? 0:(J-YJK_BIAS)<<1;
+    C = C>255? 255:C;
+    YJKBlue[J]  = PIXEL(0,0,C);
+  }
 }
 
 /** RefreshBorder() ******************************************/
@@ -160,6 +217,12 @@ uint16_t *RefreshBorder(uint8_t Y,uint16_t C)
   /* Return pointer to the scanline in XBuf */
   return(P+(WIDTH-256)/2+HAdjust);
 }
+
+/** SPRITES8() ***********************************************/
+/** Nonzero if any of 8 pixels at R, which is at a multiple **/
+/** of 8 in a word-aligned buffer, belongs to a sprite.     **/
+/*************************************************************/
+#define SPRITES8(R) (((const uint32_t *)(R))[0]|((const uint32_t *)(R))[1])
 
 /** Sprites() ************************************************/
 /** This function is called from RefreshLine#() to refresh  **/
@@ -560,10 +623,7 @@ void RefreshLine1(uint8_t Y)
       FC=XPal[K>>4];
       BC=XPal[K&0x0F];
       K=G[(int)*T<<3];
-      P[0]=K&0x80? FC:BC;P[1]=K&0x40? FC:BC;
-      P[2]=K&0x20? FC:BC;P[3]=K&0x10? FC:BC;
-      P[4]=K&0x08? FC:BC;P[5]=K&0x04? FC:BC;
-      P[6]=K&0x02? FC:BC;P[7]=K&0x01? FC:BC;
+      PATTERN8(P,K,FC,BC);
     }
 
     if(!SpritesOFF) Sprites(Y,P-256);
@@ -597,10 +657,7 @@ void RefreshLine2(uint8_t Y)
       FC=XPal[K>>4];
       BC=XPal[K&0x0F];
       K=ChrGen[(I+J)&ChrGenM];
-      P[0]=K&0x80? FC:BC;P[1]=K&0x40? FC:BC;
-      P[2]=K&0x20? FC:BC;P[3]=K&0x10? FC:BC;
-      P[4]=K&0x08? FC:BC;P[5]=K&0x04? FC:BC;
-      P[6]=K&0x02? FC:BC;P[7]=K&0x01? FC:BC;
+      PATTERN8(P,K,FC,BC);
     }
 
     if(!SpritesOFF) Sprites(Y,P-256);
@@ -645,7 +702,7 @@ void RefreshLine4(uint8_t Y)
   uint16_t FC,BC;
   uint8_t K,X,C,*T,*R;
   int I,J;
-  uint8_t ZBuf[320];
+  uint32_t ZBuf[80];
   uint16_t *P=RefreshBorder(Y,XPal[BGColor]);
   if(!P) return;
 
@@ -653,8 +710,8 @@ void RefreshLine4(uint8_t Y)
   else
   {
     LastScanline = Y + FirstLine;
-    ColorSprites(Y,ZBuf);
-    R=ZBuf+32;
+    ColorSprites(Y,(uint8_t *)ZBuf);
+    R=(uint8_t *)ZBuf+32;
     Y+=VScroll;
     T=ChrTab+((int)(Y&0xF8)<<2);
     I=((int)(Y&0xC0)<<5)+(Y&0x07);
@@ -667,14 +724,18 @@ void RefreshLine4(uint8_t Y)
       BC=XPal[K&0x0F];
       K=ChrGen[(I+J)&ChrGenM];
 
-      C=R[0];P[0]=C? XPal[C]:(K&0x80)? FC:BC;
-      C=R[1];P[1]=C? XPal[C]:(K&0x40)? FC:BC;
-      C=R[2];P[2]=C? XPal[C]:(K&0x20)? FC:BC;
-      C=R[3];P[3]=C? XPal[C]:(K&0x10)? FC:BC;
-      C=R[4];P[4]=C? XPal[C]:(K&0x08)? FC:BC;
-      C=R[5];P[5]=C? XPal[C]:(K&0x04)? FC:BC;
-      C=R[6];P[6]=C? XPal[C]:(K&0x02)? FC:BC;
-      C=R[7];P[7]=C? XPal[C]:(K&0x01)? FC:BC;
+      if(!SPRITES8(R)) { PATTERN8(P,K,FC,BC); }
+      else
+      {
+        C=R[0];P[0]=C? XPal[C]:(K&0x80)? FC:BC;
+        C=R[1];P[1]=C? XPal[C]:(K&0x40)? FC:BC;
+        C=R[2];P[2]=C? XPal[C]:(K&0x20)? FC:BC;
+        C=R[3];P[3]=C? XPal[C]:(K&0x10)? FC:BC;
+        C=R[4];P[4]=C? XPal[C]:(K&0x08)? FC:BC;
+        C=R[5];P[5]=C? XPal[C]:(K&0x04)? FC:BC;
+        C=R[6];P[6]=C? XPal[C]:(K&0x02)? FC:BC;
+        C=R[7];P[7]=C? XPal[C]:(K&0x01)? FC:BC;
+      }
     }
   }
 }
@@ -686,7 +747,7 @@ void RefreshLine4(uint8_t Y)
 void RefreshLine5(uint8_t Y)
 {
   uint8_t I,X,*T,*R;
-  uint8_t ZBuf[320];
+  uint32_t ZBuf[80];
   uint16_t *P=RefreshBorder(Y,XPal[BGColor]);
   if(!P) return;
 
@@ -694,30 +755,34 @@ void RefreshLine5(uint8_t Y)
   else
   {
     LastScanline = Y + FirstLine;
-    ColorSprites(Y,ZBuf);
-    R=ZBuf+32;
+    ColorSprites(Y,(uint8_t *)ZBuf);
+    R=(uint8_t *)ZBuf+32;
     T=ChrTab+(((int)(Y+VScroll)<<7)&ChrTabM&0x7FFF);
     if (FlipEvenOdd && OddPage && VRAM<=T-0x8000) T-=0x8000;
 
-    for(X=0;X<16;X++,R+=16,P+=16,T+=8)
-    {
-      I=R[0];P[0]=XPal[I? I:T[0]>>4];
-      I=R[1];P[1]=XPal[I? I:T[0]&0x0F];
-      I=R[2];P[2]=XPal[I? I:T[1]>>4];
-      I=R[3];P[3]=XPal[I? I:T[1]&0x0F];
-      I=R[4];P[4]=XPal[I? I:T[2]>>4];
-      I=R[5];P[5]=XPal[I? I:T[2]&0x0F];
-      I=R[6];P[6]=XPal[I? I:T[3]>>4];
-      I=R[7];P[7]=XPal[I? I:T[3]&0x0F];
-      I=R[8];P[8]=XPal[I? I:T[4]>>4];
-      I=R[9];P[9]=XPal[I? I:T[4]&0x0F];
-      I=R[10];P[10]=XPal[I? I:T[5]>>4];
-      I=R[11];P[11]=XPal[I? I:T[5]&0x0F];
-      I=R[12];P[12]=XPal[I? I:T[6]>>4];
-      I=R[13];P[13]=XPal[I? I:T[6]&0x0F];
-      I=R[14];P[14]=XPal[I? I:T[7]>>4];
-      I=R[15];P[15]=XPal[I? I:T[7]&0x0F];
-    }
+    for(X=0;X<32;X++,R+=8,P+=8,T+=4)
+      if(!SPRITES8(R))
+      {
+        P[0]=XPal[T[0]>>4];
+        P[1]=XPal[T[0]&0x0F];
+        P[2]=XPal[T[1]>>4];
+        P[3]=XPal[T[1]&0x0F];
+        P[4]=XPal[T[2]>>4];
+        P[5]=XPal[T[2]&0x0F];
+        P[6]=XPal[T[3]>>4];
+        P[7]=XPal[T[3]&0x0F];
+      }
+      else
+      {
+        I=R[0];P[0]=XPal[I? I:T[0]>>4];
+        I=R[1];P[1]=XPal[I? I:T[0]&0x0F];
+        I=R[2];P[2]=XPal[I? I:T[1]>>4];
+        I=R[3];P[3]=XPal[I? I:T[1]&0x0F];
+        I=R[4];P[4]=XPal[I? I:T[2]>>4];
+        I=R[5];P[5]=XPal[I? I:T[2]&0x0F];
+        I=R[6];P[6]=XPal[I? I:T[3]>>4];
+        I=R[7];P[7]=XPal[I? I:T[3]&0x0F];
+      }
   }
 }
 
@@ -727,13 +792,13 @@ void RefreshLine5(uint8_t Y)
 /*************************************************************/
 void RefreshLine8(uint8_t Y)
 {
-  static uint8_t SprToScr[16] =
+  static const uint8_t SprToScr[16] =
   {
     0x00,0x02,0x10,0x12,0x80,0x82,0x90,0x92,
     0x49,0x4B,0x59,0x5B,0xC9,0xCB,0xD9,0xDB
   };
   uint8_t C,X,*T,*R;
-  uint8_t ZBuf[320];
+  uint32_t ZBuf[80];
   uint16_t *P=RefreshBorder(Y,BPal[VDP[7]]);
   if(!P) return;
 
@@ -741,22 +806,34 @@ void RefreshLine8(uint8_t Y)
   else
   {
     LastScanline = Y + FirstLine;
-    ColorSprites(Y,ZBuf);
-    R=ZBuf+32;
+    ColorSprites(Y,(uint8_t *)ZBuf);
+    R=(uint8_t *)ZBuf+32;
     T=ChrTab+(((int)(Y+VScroll)<<8)&ChrTabM&0xFFFF);
     if (FlipEvenOdd && OddPage && VRAM<=T-0x10000) T-=0x10000;
 
     for(X=0;X<32;X++,T+=8,R+=8,P+=8)
-    {
-      C=R[0];P[0]=BPal[C? SprToScr[C]:T[0]];
-      C=R[1];P[1]=BPal[C? SprToScr[C]:T[1]];
-      C=R[2];P[2]=BPal[C? SprToScr[C]:T[2]];
-      C=R[3];P[3]=BPal[C? SprToScr[C]:T[3]];
-      C=R[4];P[4]=BPal[C? SprToScr[C]:T[4]];
-      C=R[5];P[5]=BPal[C? SprToScr[C]:T[5]];
-      C=R[6];P[6]=BPal[C? SprToScr[C]:T[6]];
-      C=R[7];P[7]=BPal[C? SprToScr[C]:T[7]];
-    }
+      if(!SPRITES8(R))
+      {
+        P[0]=BPal[T[0]];
+        P[1]=BPal[T[1]];
+        P[2]=BPal[T[2]];
+        P[3]=BPal[T[3]];
+        P[4]=BPal[T[4]];
+        P[5]=BPal[T[5]];
+        P[6]=BPal[T[6]];
+        P[7]=BPal[T[7]];
+      }
+      else
+      {
+        C=R[0];P[0]=BPal[C? SprToScr[C]:T[0]];
+        C=R[1];P[1]=BPal[C? SprToScr[C]:T[1]];
+        C=R[2];P[2]=BPal[C? SprToScr[C]:T[2]];
+        C=R[3];P[3]=BPal[C? SprToScr[C]:T[3]];
+        C=R[4];P[4]=BPal[C? SprToScr[C]:T[4]];
+        C=R[5];P[5]=BPal[C? SprToScr[C]:T[5]];
+        C=R[6];P[6]=BPal[C? SprToScr[C]:T[6]];
+        C=R[7];P[7]=BPal[C? SprToScr[C]:T[7]];
+      }
   }
 }
 
@@ -768,7 +845,7 @@ void RefreshLine10(uint8_t Y)
 {
   uint8_t C,X,*T,*R;
   int J,K;
-  uint8_t ZBuf[320];
+  uint32_t ZBuf[80];
   uint16_t *P=RefreshBorder(Y,BPal[VDP[7]]);
   if(!P) return;
 
@@ -776,8 +853,8 @@ void RefreshLine10(uint8_t Y)
   else
   {
     LastScanline = Y + FirstLine;
-    ColorSprites(Y,ZBuf);
-    R=ZBuf+32;
+    ColorSprites(Y,(uint8_t *)ZBuf);
+    R=(uint8_t *)ZBuf+32;
     T=ChrTab+(((int)(Y+VScroll)<<8)&ChrTabM&0xFFFF);
     if (FlipEvenOdd && OddPage && VRAM<=T-0x10000) T-=0x10000;
 
@@ -811,7 +888,7 @@ void RefreshLine12(uint8_t Y)
 {
   uint8_t C,X,*T,*R;
   int J,K;
-  uint8_t ZBuf[320];
+  uint32_t ZBuf[80];
   uint16_t *P=RefreshBorder(Y,BPal[VDP[7]]);
   if(!P) return;
 
@@ -819,8 +896,8 @@ void RefreshLine12(uint8_t Y)
   else
   {
     LastScanline = Y + FirstLine;
-    ColorSprites(Y,ZBuf);
-    R = ZBuf+32;
+    ColorSprites(Y,(uint8_t *)ZBuf);
+    R=(uint8_t *)ZBuf+32;
     T = ChrTab
       + (((int)(Y+VScroll)<<8)&ChrTabM&0xFFFF)
       + (HScroll512&&(HScroll>255)? 0x10000:0)
@@ -841,6 +918,15 @@ void RefreshLine12(uint8_t Y)
       J=(T[2]&0x07)|((T[3]&0x07)<<3);
       if(J&0x20) J-=64;
 
+      if(!*(const uint32_t *)R)
+      {
+        P[0]=YJKColor(T[0]>>3,J,K);
+        P[1]=YJKColor(T[1]>>3,J,K);
+        P[2]=YJKColor(T[2]>>3,J,K);
+        P[3]=YJKColor(T[3]>>3,J,K);
+        continue;
+      }
+
       C=R[0];P[0]=C? XPal[C]:YJKColor(T[0]>>3,J,K);
       C=R[1];P[1]=C? XPal[C]:YJKColor(T[1]>>3,J,K);
       C=R[2];P[2]=C? XPal[C]:YJKColor(T[2]>>3,J,K);
@@ -858,7 +944,7 @@ void RefreshLine12(uint8_t Y)
 void RefreshLine6(uint8_t Y)
 {
   uint8_t X,*T,*R,C;
-  uint8_t ZBuf[320];
+  uint32_t ZBuf[80];
   uint16_t *P=RefreshBorder(Y,XPal[BGColor&0x03]);
   if(!P) return;
 
@@ -866,8 +952,8 @@ void RefreshLine6(uint8_t Y)
   else
   {
     LastScanline = Y + FirstLine;
-    ColorSprites(Y,ZBuf);
-    R=ZBuf+32;
+    ColorSprites(Y,(uint8_t *)ZBuf);
+    R=(uint8_t *)ZBuf+32;
     T=ChrTab+(((int)(Y+VScroll)<<7)&ChrTabM&0x7FFF);
     if (FlipEvenOdd && OddPage && VRAM<=T-0x8000) T-=0x8000;
 
@@ -893,7 +979,7 @@ void RefreshLine6(uint8_t Y)
 void RefreshLine7(uint8_t Y)
 {
   uint8_t C,X,*T,*R;
-  uint8_t ZBuf[320];
+  uint32_t ZBuf[80];
   uint16_t *P=RefreshBorder(Y,XPal[BGColor]);
   if(!P) return;
 
@@ -901,8 +987,8 @@ void RefreshLine7(uint8_t Y)
   else
   {
     LastScanline = Y + FirstLine;
-    ColorSprites(Y,ZBuf);
-    R=ZBuf+32;
+    ColorSprites(Y,(uint8_t *)ZBuf);
+    R=(uint8_t *)ZBuf+32;
     T=ChrTab+(((int)(Y+VScroll)<<8)&ChrTabM&0xFFFF);
     if (FlipEvenOdd && OddPage && VRAM<=T-0x10000) T-=0x10000;
 

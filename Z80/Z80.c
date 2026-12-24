@@ -16,6 +16,7 @@
 #include "libretro.h"
 
 #include "Z80.h"
+#include <retro_inline.h>
 #include "Tables.h"
 
 /** System-Dependent Stuff ***********************************/
@@ -23,6 +24,16 @@
 /** up. It has to stay inlined to be fast.                  **/
 /*************************************************************/
 extern uint8_t *RAM[];
+
+/* Every page can be read from its memory map entry, except where memory
+ * mapped I/O may live: xF80h..xFFFh (secondary slot select, disk
+ * controllers) and 9800h..9FFFh/B800h..BFFFh (SCC) */
+#define MEMORY_IO(A)  (((A)&0x3F80)==0x3F80||((A)&0xD800)==0x9800)
+
+static INLINE uint8_t FetchZ80(uint16_t A)
+{
+  return(MEMORY_IO(A)? RdZ80(A):RAM[A>>13][A&0x1FFF]);
+}
 #define OpZ80(A) RdZ80(A)
 
 #define S(Fl)        R->AF.B.l|=Fl
@@ -596,7 +607,7 @@ uint16_t RunZ80(Z80 *R)
 #endif
 
     /* Read opcode and count cycles */
-    I=OpZ80(R->PC.W++);
+    I=FetchZ80(R->PC.W++);
     R->ICount-=Cycles[I];
 
     /* R register incremented on each M1 cycle */

@@ -27,7 +27,6 @@ extern void (*RefreshLine[MAXSCREEN+2])(uint8_t Y);
 #define RefreshBorder512 RefreshBorder512_16
 #define ClearLine        ClearLine_16
 #define ClearLine512     ClearLine512_16
-#define YJKColor         YJKColor_16
 #define RefreshScreen    RefreshScreen_16
 #define RefreshLineF     RefreshLineF_16
 #define RefreshLine0     RefreshLine0_16

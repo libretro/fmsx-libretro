@@ -23,58 +23,28 @@ void NukeYKT_Reset2413(YM2413_NukeYKT *opll)
   opll->sample_write_index=1;
 }
 
-void NukeYKT_generate_one_channel(YM2413_NukeYKT *opll, int16_t *out)
-{
-  int32_t buf[2];
-
-  OPLL_Clock(&opll->opll, (int32_t*)&buf);
-
-  /*
-   * NukeYKT goes through 18 cycles:
-   * - cycles 8-16 generate music 0-5,
-   * - cycles 0&1 drums 0&1,
-   * - cycles 2-4 drums 2-3 _or_ music 6-8 (one or the other is 0)
-   * - cycles 5-7,13&17 nothing
-   * -> [m]usic goes to buf[0]
-   * -> drum ('[r]hythm') goes to buf[1] at half volume
-   *
-   * Output range per channel appears to be [-128,+127].
-   * Summed output range can theoretically go up to [-1408,+1397] for 6+5 channels.
-   * In practice, [-1024,+1023] seems fine, giving 11 bits depth (and allowing for <<5 amplification to get to 16b signed).
-   */
-  switch (opll->opll.cycles) {
-    case  0: *out +=          buf[1] * 2; break; // hihat?
-    case  1: *out +=          buf[1] * 2; break; // tom-tom?
-    case  2: *out += buf[0] + buf[1] * 2; break; // bass drum?
-    case  3: *out += buf[0] + buf[1] * 2; break; // snare drum?
-    case  4: *out += buf[0] + buf[1] * 2; break; // top cymbal?
-    case  8: *out += buf[0];              break;
-    case  9: *out += buf[0];              break;
-    case 10: *out += buf[0];              break;
-    case 14: *out += buf[0];              break;
-    case 15: *out += buf[0];              break;
-    case 16: *out += buf[0];              break;
-  }
-}
-
 void NukeYKT_GenerateChannels(YM2413_NukeYKT *opll, uint32_t n)
 {
-  int i,l;
+  uint32_t l;
 
   for (l=0;l<n;l++) {
     if (l<opll->port_write_index)
       OPLL_Write(&opll->opll, opll->writes[l].port, opll->writes[l].value);
     // After every port write at least 1 sample must be generated.
     // Go through 18 writes to get exactly one sample per channel - which we add together.
-    for (i=0;i<CYCLE_COUNT;i++)
-      NukeYKT_generate_one_channel(opll, &opll->samples[opll->sample_write_index]);
+    opll->samples[opll->sample_write_index] += OPLL_ClockSample(&opll->opll);
     if (opll->sample_write_index < NUM_SAMPLES_PER_FRAME) // 'handle' overflow that happens at initial frame
       opll->sample_write_index++;
   }
 
   // move any unused writes to index 0
-  memcpy(&opll->writes, &opll->writes[l], sizeof(opll->writes)-l*sizeof(Write));
-  opll->port_write_index=opll->port_write_index<=l?0:opll->port_write_index-l;
+  if (opll->port_write_index>l)
+  {
+    opll->port_write_index-=l;
+    memmove(opll->writes, &opll->writes[l], opll->port_write_index*sizeof(Write));
+  }
+  else
+    opll->port_write_index=0;
 }
 
 void NukeYKT_Sync2413(YM2413_NukeYKT *opll, uint32_t ticks)

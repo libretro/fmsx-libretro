@@ -971,6 +971,9 @@ uint8_t RdZ80(uint16_t A)
 {
   uint8_t J,PS,SS,I;
 
+  /* Most reads are from addresses that no I/O is mapped to */
+  if(((A&0x3F80)!=0x3F80)&&((A&0xD800)!=0x9800)) return(RAM[A>>13][A&0x1FFF]);
+
   /* Secondary slot selector */
   if(A==0xFFFF /*&& ((PSL[3]==0 && !MODEL(MSX_MSX1)) || PSL[3]==3)*/) return(~SSLReg[PSL[3]]); // might be wrong - should only read back inverse when the primary slot is expanded. Commented code would fix that.
 
@@ -1021,7 +1024,7 @@ void WrZ80(uint16_t A,uint8_t V)
   /* BFF8h..BFFFh MSX-DOS BDOS      */
   /* 7F80h..7F87h Arabic DiskROM    */
   /* 7FB8h..7FBFh SV738/TechnoAhead */
-  if(((A&0x3F88)==0x3F88)&&(PSL[A>>14]==3)&&(SSL[A>>14]==1))
+  if(((A&0x3F80)==0x3F80)&&(PSL[A>>14]==3)&&(SSL[A>>14]==1))
     switch(A)
     {
       /* Standard      MSX-DOS       Arabic        SV738             */

@@ -1287,6 +1287,7 @@ bool retro_load_game(const struct retro_game_info *info)
    // setup fixed SCREEN 8 palette: RGB332
    for(i = 0; i < 256; i++)
       BPal[i]=PIXEL(((i>>2)&0x07)*255/7,((i>>5)&0x07)*255/7,(i&0x03)*255/3);
+   InitYJK();
 
    InitSound(SND_RATE);
    SetChannels(255/MAXCHANNELS, (1<<MAXCHANNELS)-1);
@@ -1324,19 +1325,9 @@ void SetColor(uint8_t N,uint8_t R,uint8_t G,uint8_t B)
      XPal0=PIXEL(R,G,B);
 }
 
-unsigned int WriteAudio(int16_t *Data,unsigned int Length)
+unsigned int WriteAudio(const int16_t *Data,unsigned int Length)
 {
-   static uint16_t audio_buf[AUDIO_BUFFER_SIZE * 2];
-   int i;
-   if (Length > AUDIO_BUFFER_SIZE)
-      Length = AUDIO_BUFFER_SIZE;
-   for (i=0; i < Length; i++)
-   {
-      audio_buf[i << 1]       = Data[i];
-      audio_buf[(i << 1) + 1] = Data[i];
-   }
-
-   return audio_batch_cb((const int16_t*)audio_buf, Length);
+   return audio_batch_cb(Data, Length);
 }
 
 unsigned int Joystick(void)

@@ -70,6 +70,7 @@ static int NoiseXor   = 14;       /* NoiseGen bit used for XORing     */
 int MasterSwitch      = 0xFFFF;   /* Switches to turn channels on/off */
 int MasterVolume      = 192;      /* Master volume                    */
 
+
 extern YM2413_NukeYKT OPLL_NukeYKT;
 extern YM2413 OPLL;
 
@@ -191,7 +192,12 @@ unsigned int InitSound(unsigned int Rate)
 /*************************************************************/
 static void RenderAudio(int *Wave,unsigned int Samples)
 {
-  int J,K,I,L1,L2,V,A1;
+  int J,K,L1,L2,V,A1;
+  unsigned int I;
+  const signed char *Data;
+  int Length;
+  int Gen;
+  const int Out = NoiseOut,Xor = NoiseXor;
 #ifdef WAVE_INTERPOLATION
   /* Keep GCC happy about variable initialization */
   int A2 = 0;
@@ -213,9 +219,11 @@ static void RenderAudio(int *Wave,unsigned int Samples)
              : (SndRate<<15)/WaveCH[J].Freq/WaveCH[J].Length;
           /* Do not allow high frequencies (GBC Frogger) */
           if(K<0x8000) break;
-          L1 = WaveCH[J].Pos%WaveCH[J].Length;
+          Data   = WaveCH[J].Data;
+          Length = WaveCH[J].Length;
+          L1 = WaveCH[J].Pos%Length;
           L2 = WaveCH[J].Count;
-          A1 = WaveCH[J].Data[L1]*V;
+          A1 = Data[L1]*V;
 #if !defined(WAVE_INTERPOLATION)
           /* Add waveform to the buffer */
           for(I=0;I<Samples;I++)
@@ -223,8 +231,8 @@ static void RenderAudio(int *Wave,unsigned int Samples)
             /* If next step... */
             if(L2>=K)
             {
-              L1 = (L1+L2/K)%WaveCH[J].Length;
-              A1 = WaveCH[J].Data[L1]*V;
+              L1 = (L1+L2/K)%Length;
+              A1 = Data[L1]*V;
               L2 = L2%K;
             }
             /* Output waveform */
@@ -283,20 +291,22 @@ static void RenderAudio(int *Wave,unsigned int Samples)
             K = 0x10000;
           }
           L1=WaveCH[J].Count;
+          Gen=NoiseGen;
           for(I=0;I<Samples;I++)
           {
-            /* Use NoiseOut bit for output */
-            Wave[I]+=((NoiseGen>>NoiseOut)&1? 127:-128)*V;
+            /* Use Out bit for output */
+            Wave[I]+=((Gen>>Out)&1? 127:-128)*V;
             L1+=K;
             if(L1&0xFFFF0000)
             {
-              /* XOR NoiseOut and NoiseXOR bits and feed them back */
-              NoiseGen=
-                (((NoiseGen>>NoiseOut)^(NoiseGen>>NoiseXor))&1)
-              | ((NoiseGen<<1)&((2<<NoiseOut)-1));
+              /* XOR Out and NoiseXOR bits and feed them back */
+              Gen=
+                (((Gen>>Out)^(Gen>>Xor))&1)
+              | ((Gen<<1)&((2<<Out)-1));
               L1&=0xFFFF;
             }
           }
+          NoiseGen=Gen;
           WaveCH[J].Count=L1;
           break;
 
@@ -325,51 +335,17 @@ static void RenderAudio(int *Wave,unsigned int Samples)
       }
 }
 
-/** PlayAudio() **********************************************/
-/** Normalize and play given number of samples from the mix **/
-/** buffer. Returns the number of samples actually played.  **/
-/*************************************************************/
-static unsigned int PlayAudio(int *Wave,unsigned int Samples)
-{
-  int16_t Buf[256];
-  unsigned int I,K;
-  int D;
-  /* Check if the buffer contains enough free space */
-  unsigned int J = AUDIO_BUFFER_SIZE;
-  if(J<Samples) Samples=J;
-
-  /* Spin until all samples played or WriteAudio() fails */
-  for(K=I=J=0;(K<Samples)&&(I==J);K+=I)
-  {
-    /* Compute number of samples to convert */
-    J = sizeof(Buf)/sizeof(int16_t);
-    J = Samples-K>J? J:Samples-K;
-
-    /* Convert samples */
-    for(I=0;I<J;++I)
-    {
-      D      = ((*Wave++)*MasterVolume)>>8;
-      D      = D>32767? 32767:D<-32768? -32768:D;
-      Buf[I] = D;
-    }
-
-    /* Play samples */
-    I = WriteAudio(Buf,J);
-  }
-
-  /* Return number of samples played */
-  return(K);
-}
-
 /** RenderAndPlayAudio() *************************************/
 /** Render and play a given number of samples. Returns the  **/
 /** number of samples actually played.                      **/
 /*************************************************************/
 unsigned int RenderAndPlayAudio(unsigned int Samples)
 {
-  int Buf[256];
+  /* Holds the mix, then the same samples as 16bit stereo in place */
+  static int Buf[AUDIO_BUFFER_SIZE];
   unsigned int J,I,K,idx;
   float ResampleRate,R,frac;
+  int D;
 
   /* Exit if wave sound not initialized */
   if(SndRate<8192) return(0);
@@ -382,34 +358,44 @@ unsigned int RenderAndPlayAudio(unsigned int Samples)
     OPLL.Changed=0;
   }
 
-  J       = AUDIO_BUFFER_SIZE;
-  Samples = Samples<J? Samples:J;
-  ResampleRate = (float)OPLL_NukeYKT.sample_write_index/Samples;
+  Samples = Samples<AUDIO_BUFFER_SIZE? Samples:AUDIO_BUFFER_SIZE;
+  memset(Buf,0,Samples*sizeof(Buf[0]));
 
-  /* Render and play sound */
-  for(I=0,R=0.0;I<Samples;I+=J)
+  /* The noise channels share one generator and take turns with */
+  /* it every 256 samples                                       */
+  for(I=0;I<Samples;I+=J)
   {
-    J = Samples-I;
-    J = J<sizeof(Buf)/sizeof(Buf[0])? J:sizeof(Buf)/sizeof(Buf[0]);
-    memset(Buf,0,J*sizeof(Buf[0]));
-    RenderAudio(Buf,J);
-
-    /*
-     * Merge in YM2413 NukeYKT using simplistic linear resampler.
-     * Max input range slightly outside [-1024,+1023], output [-32768,+32767] or 16b signed after amplification by 32.
-     * BUT matching it to PSG volume (by hand) requires a further amplification by 4.
-     * That's still a factor 4-8 less loud than fMSX's FM-PAC volume.
-     */
-    if(OPTION(MSX_NUKEYKT))
-      for(K=0;K<J;K++,R+=ResampleRate)
-      {
-        idx=(unsigned int)R;
-        frac=R-idx;
-        Buf[K]+=(int)(.5+128.0*(OPLL_NukeYKT.samples[idx]*(1.0-frac) + OPLL_NukeYKT.samples[idx+1]*frac));
-      }
-
-    if(PlayAudio(Buf,J)<J) { I+=J;break; }
+    J = Samples-I<256? Samples-I:256;
+    RenderAudio(Buf+I,J);
   }
+
+  /*
+   * Merge in YM2413 NukeYKT using simplistic linear resampler.
+   * Max input range slightly outside [-1024,+1023], output [-32768,+32767] or 16b signed after amplification by 32.
+   * BUT matching it to PSG volume (by hand) requires a further amplification by 4.
+   * That's still a factor 4-8 less loud than fMSX's FM-PAC volume.
+   */
+  if(OPTION(MSX_NUKEYKT))
+  {
+    const int16_t *S = OPLL_NukeYKT.samples;
+
+    ResampleRate = (float)OPLL_NukeYKT.sample_write_index/Samples;
+    for(I=0,R=0.0;I<Samples;I++,R+=ResampleRate)
+    {
+      idx=(unsigned int)R;
+      frac=R-idx;
+      Buf[I]+=(int)(.5+128.0*(S[idx]*(1.0-frac) + S[idx+1]*frac));
+    }
+  }
+
+  /* Both halves of a stereo frame are the same, in either byte order */
+  for(I=0;I<Samples;I++)
+  {
+    D      = (Buf[I]*MasterVolume)>>8;
+    D      = D>32767? 32767:D<-32768? -32768:D;
+    Buf[I] = (int)((unsigned int)(D&0xFFFF)*0x10001U);
+  }
+  I = WriteAudio((const int16_t *)Buf,Samples);
 
   // move last sample to beginning (for linear resampler) and signal a buffer refill
   if (OPLL_NukeYKT.sample_write_index>0)

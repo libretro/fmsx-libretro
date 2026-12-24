@@ -21,6 +21,7 @@
  */
 
 #include <string.h>
+#include <retro_inline.h>
 #include "opll.h"
 
 enum {
@@ -230,7 +231,7 @@ static const uint32_t eg_ksltable[16] = {
     0, 32, 40, 45, 48, 51, 53, 55, 56, 58, 59, 60, 61, 62, 63, 64
 };
 
-static void OPLL_DoIO(opll_t *chip) {
+static INLINE void OPLL_DoIO(opll_t *chip) {
     /* Write signal check */
     chip->write_a_en = (chip->write_a & 0x03) == 0x01;
     chip->write_d_en = (chip->write_d & 0x03) == 0x01;
@@ -238,7 +239,7 @@ static void OPLL_DoIO(opll_t *chip) {
     chip->write_d <<= 1;
 }
 
-static void OPLL_DoModeWrite(opll_t *chip) {
+static INLINE void OPLL_DoModeWrite(opll_t *chip) {
     if ((chip->write_mode_address & 0x10) && chip->write_d_en) {
         uint8_t slot = chip->write_mode_address & 0x01;
         switch (chip->write_mode_address & 0x0f) {
@@ -325,7 +326,7 @@ void OPLL_Reset(opll_t *chip, uint32_t chip_type) {
     chip->rm_select = rm_num_tc + 1;
 }
 
-static void OPLL_DoRegWrite(opll_t *chip) {
+static INLINE void OPLL_DoRegWrite(opll_t *chip, const uint32_t cycles) {
     /* Address */
     if (chip->write_a_en) {
         if ((chip->write_data & 0xc0) == 0x00) {
@@ -343,8 +344,8 @@ static void OPLL_DoRegWrite(opll_t *chip) {
 
     /* Update registers */
     if (chip->write_fm_data && !chip->write_a_en) {
-        if ((chip->address & 0x0f) == chip->cycles && chip->cycles < 16) {
-            uint32_t channel = chip->cycles % 9;
+        if ((chip->address & 0x0f) == cycles && cycles < 16) {
+            uint32_t channel = cycles % 9;
             switch (chip->address & 0xf0) {
             case 0x10:
                 if (chip->chip_type == opll_type_ym2420)
@@ -391,11 +392,11 @@ static void OPLL_DoRegWrite(opll_t *chip) {
 
 }
 
-static void OPLL_PreparePatch1(opll_t *chip) {
+static INLINE void OPLL_PreparePatch1(opll_t *chip, const uint32_t cycles) {
     uint8_t instr;
-    uint32_t mcsel = ((chip->cycles + 1) / 3) & 0x01;
+    uint32_t mcsel = ((cycles + 1) / 3) & 0x01;
     uint32_t instr_index;
-    uint32_t ch = ch_offset[chip->cycles];
+    uint32_t ch = ch_offset[cycles];
     const opll_patch_t *patch;
     instr = chip->inst[ch];
     if (instr > 0) {
@@ -428,12 +429,12 @@ static void OPLL_PreparePatch1(opll_t *chip) {
     chip->c_ksl_block = (chip->block[ch]);
 }
 
-static void OPLL_PreparePatch2(opll_t *chip) {
+static INLINE void OPLL_PreparePatch2(opll_t *chip, const uint32_t cycles) {
     uint8_t instr;
-    uint32_t mcsel = ((chip->cycles + 1) / 3) & 0x01;
+    uint32_t mcsel = ((cycles + 1) / 3) & 0x01;
     uint32_t instr_index;
     const opll_patch_t *patch;
-    instr = chip->inst[ch_offset[chip->cycles]];
+    instr = chip->inst[ch_offset[cycles]];
     if (instr > 0) {
         instr_index = opll_patch_1 + instr - 1;
     }
@@ -446,8 +447,8 @@ static void OPLL_PreparePatch2(opll_t *chip) {
         patch = &chip->patch;
     }
 
-    chip->c_fnum = chip->fnum[ch_offset[chip->cycles]];
-    chip->c_block = chip->block[ch_offset[chip->cycles]];
+    chip->c_fnum = chip->fnum[ch_offset[cycles]];
+    chip->c_block = chip->block[ch_offset[cycles]];
 
     chip->c_multi = patch->multi[mcsel];
     chip->c_sl = patch->sl[mcsel];
@@ -460,20 +461,20 @@ static void OPLL_PreparePatch2(opll_t *chip) {
     chip->c_dm |= patch->dm;
 }
 
-static void OPLL_PhaseGenerate(opll_t *chip) {
+static INLINE void OPLL_PhaseGenerate(opll_t *chip, const uint32_t cycles) {
     uint32_t ismod;
     uint32_t phase;  
     uint16_t pg_out;
     uint8_t rm_bit;
 
-    chip->pg_phase[(chip->cycles + 17) % 18] = chip->pg_phase_next + chip->pg_inc;
+    chip->pg_phase[(cycles + 17) % 18] = chip->pg_phase_next + chip->pg_inc;
 
-    if ((chip->rm_enable & 0x40) && (chip->cycles == 13 || chip->cycles == 14)) {
+    if ((chip->rm_enable & 0x40) && (cycles == 13 || cycles == 14)) {
         ismod = 0;
     } else {
-        ismod = ((chip->cycles + 3) / 3) & 1;
+        ismod = ((cycles + 3) / 3) & 1;
     }
-    phase = chip->pg_phase[chip->cycles];
+    phase = chip->pg_phase[cycles];
     /* KeyOn event check */
     if ((chip->testmode & 0x04)
      || (ismod && (chip->eg_dokon & 0x8000)) || (!ismod && (chip->eg_dokon & 0x01))) {
@@ -482,17 +483,17 @@ static void OPLL_PhaseGenerate(opll_t *chip) {
         chip->pg_phase_next = phase;
     }
     /* Rhythm mode */
-    if (chip->cycles == 13) {
+    if (cycles == 13) {
         chip->rm_hh_bit2 = (phase >> (2 + 9)) & 1;
         chip->rm_hh_bit3 = (phase >> (3 + 9)) & 1;
         chip->rm_hh_bit7 = (phase >> (7 + 9)) & 1;
         chip->rm_hh_bit8 = (phase >> (8 + 9)) & 1;
-    } else if (chip->cycles == 17 && (chip->rm_enable & 0x80)) {
+    } else if (cycles == 17 && (chip->rm_enable & 0x80)) {
         chip->rm_tc_bit3 = (phase >> (3 + 9)) & 1;
         chip->rm_tc_bit5 = (phase >> (5 + 9)) & 1;
     }
     if ((chip->rm_enable & 0x80)) {
-        switch (chip->cycles) {
+        switch (cycles) {
         case 13:
             /* HH */
             rm_bit = (chip->rm_hh_bit2 ^ chip->rm_hh_bit7)
@@ -526,7 +527,7 @@ static void OPLL_PhaseGenerate(opll_t *chip) {
     chip->pg_out = pg_out;
 }
 
-static void OPLL_PhaseCalcIncrement(opll_t *chip) {
+static INLINE void OPLL_PhaseCalcIncrement(opll_t *chip) {
     uint32_t freq;
     uint16_t block;
     freq = chip->c_fnum << 1;
@@ -559,7 +560,7 @@ static void OPLL_PhaseCalcIncrement(opll_t *chip) {
     chip->pg_inc = (freq * pg_multi[chip->c_multi]) >> 1;
 }
 
-static void OPLL_EnvelopeKSLTL(opll_t *chip) {
+static INLINE void OPLL_EnvelopeKSLTL(opll_t *chip) {
     int32_t ksl;
 
     ksl = eg_ksltable[chip->c_ksl_freq]-((8-chip->c_ksl_block)<<3);
@@ -578,8 +579,8 @@ static void OPLL_EnvelopeKSLTL(opll_t *chip) {
     chip->eg_ksltl = ksl + (chip->c_tl<<1);
 }
 
-static void OPLL_EnvelopeOutput(opll_t *chip) {
-    int32_t level = chip->eg_level[(chip->cycles+17)%18];
+static INLINE void OPLL_EnvelopeOutput(opll_t *chip, const uint32_t cycles) {
+    int32_t level = chip->eg_level[(cycles+17)%18];
 
     level += chip->eg_ksltl;
 
@@ -598,7 +599,7 @@ static void OPLL_EnvelopeOutput(opll_t *chip) {
     chip->eg_out = level;
 }
 
-static void OPLL_EnvelopeGenerate(opll_t *chip) {
+static INLINE void OPLL_EnvelopeGenerate(opll_t *chip, const uint32_t cycles) {
     uint8_t timer_inc;
     uint8_t timer_bit;
     uint8_t timer_low;
@@ -615,13 +616,13 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
     uint8_t next_state;
     int32_t step;
     int32_t sl;
-    uint32_t mcsel = ((chip->cycles + 1) / 3) & 0x01;
+    uint32_t mcsel = ((cycles + 1) / 3) & 0x01;
 
 
     /* EG timer */
     if ((chip->eg_counter_state & 3) != 3) {
         timer_inc = 0;
-    } else if (chip->cycles == 0) {
+    } else if (cycles == 0) {
         timer_inc = 1;
     } else {
         timer_inc = chip->eg_timer_carry;
@@ -636,9 +637,9 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
         chip->eg_timer |= (chip->write_data << (16 - 2)) & 0x10000;
     }
     if (!chip->eg_timer_shift_stop && ((chip->eg_timer >> 16) & 1)) {
-        chip->eg_timer_shift = chip->cycles;
+        chip->eg_timer_shift = cycles;
     }
-    if (chip->cycles == 0 && (chip->eg_counter_state_prev & 1) == 1) {
+    if (cycles == 0 && (chip->eg_counter_state_prev & 1) == 1) {
         chip->eg_timer_low_lock = timer_low;
         chip->eg_timer_shift_lock = chip->eg_timer_shift;
         if (chip->eg_timer_shift_lock > 13)
@@ -647,20 +648,20 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
         chip->eg_timer_shift = 0;
     }
     chip->eg_timer_shift_stop |= (chip->eg_timer >> 16) & 1;
-    if (chip->cycles == 0) {
+    if (cycles == 0) {
         chip->eg_timer_shift_stop = 0;
     }
     chip->eg_counter_state_prev = chip->eg_counter_state;
-    if (chip->cycles == 17) {
+    if (cycles == 17) {
         chip->eg_counter_state++;
     }
 
-    level = chip->eg_level[(chip->cycles+16)%18];
+    level = chip->eg_level[(cycles+16)%18];
     next_level = level;
     zero = level == 0;
     chip->eg_silent = level == 0x7f;
 
-    if (chip->eg_state[(chip->cycles+16)%18] != eg_num_attack && (chip->eg_off&2) && !(chip->eg_dokon&2)) {
+    if (chip->eg_state[(cycles+16)%18] != eg_num_attack && (chip->eg_off&2) && !(chip->eg_dokon&2)) {
         next_level = 0x7f;
     }
 
@@ -669,7 +670,7 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
     }
 
 
-    state = chip->eg_state[(chip->cycles+16)%18];
+    state = chip->eg_state[(cycles+16)%18];
     next_state = eg_num_attack;
 
     step = 0;
@@ -729,8 +730,8 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
         next_state = eg_num_attack;
     }
 
-    chip->eg_level[(chip->cycles+16)%18] = next_level+step;
-    chip->eg_state[(chip->cycles+16)%18] = next_state;
+    chip->eg_level[(cycles+16)%18] = next_level+step;
+    chip->eg_state[(cycles+16)%18] = next_state;
 
     rate_hi = chip->eg_rate >> 2;
     rate_lo = chip->eg_rate & 3;
@@ -755,9 +756,9 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
     chip->eg_rate_hi = rate_hi;
 
     chip->eg_kon <<= 1;
-    chip->eg_kon |= chip->kon[ch_offset[chip->cycles]];
+    chip->eg_kon |= chip->kon[ch_offset[cycles]];
     chip->eg_off <<= 1;
-    chip->eg_off |= (chip->eg_level[chip->cycles] >> 2) == 0x1f;
+    chip->eg_off |= (chip->eg_level[cycles] >> 2) == 0x1f;
     switch (chip->rm_select) {
     case rm_num_bd0:
     case rm_num_bd1:
@@ -780,7 +781,7 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
     /* Calculate rate */
     rate = 0;
     chip->eg_dokon <<= 1;
-    state_rate = chip->eg_state[chip->cycles];
+    state_rate = chip->eg_state[cycles];
     if (state_rate == eg_num_release && (chip->eg_kon&1) && (chip->eg_off&1)) {
         state_rate = eg_num_attack;
         chip->eg_dokon |= 1;
@@ -798,7 +799,7 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
         }
         break;
     case eg_num_release:
-        if (chip->son[ch_offset[chip->cycles]]) {
+        if (chip->son[ch_offset[cycles]]) {
             rate = 5;
         } else {
             rate = chip->c_adrr[2];
@@ -808,10 +809,10 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
     if (!(chip->eg_kon&1) && !mcsel && chip->rm_select != rm_num_tom && chip->rm_select != rm_num_hh) {
         rate = 0;
     }
-    if ((chip->eg_kon&1) && chip->eg_state[chip->cycles] == eg_num_release && !(chip->eg_off&1)) {
+    if ((chip->eg_kon&1) && chip->eg_state[cycles] == eg_num_release && !(chip->eg_off&1)) {
         rate = 12;
     }
-    if (!(chip->eg_kon&1) && !chip->son[ch_offset[chip->cycles]] && mcsel == 1 && !chip->c_et) {
+    if (!(chip->eg_kon&1) && !chip->son[ch_offset[cycles]] && mcsel == 1 && !chip->c_et) {
         rate = 7;
     }
     chip->eg_zerorate = rate == 0;
@@ -825,10 +826,10 @@ static void OPLL_EnvelopeGenerate(opll_t *chip) {
     chip->eg_sl = chip->c_sl;
 }
 
-static void OPLL_Channel(opll_t *chip) {   
+static INLINE void OPLL_Channel(opll_t *chip, const uint32_t cycles) {   
     int16_t ch_out = chip->ch_out;
-    uint8_t ismod = (chip->cycles / 3) & 1;
-    uint8_t mute_m = ismod || ((chip->rm_enable&0x40) && (chip->cycles+15)%18 >= 12);  
+    uint8_t ismod = (cycles / 3) & 1;
+    uint8_t mute_m = ismod || ((chip->rm_enable&0x40) && (cycles+15)%18 >= 12);  
     if (chip->chip_type == opll_type_ds1001) {
         chip->output_m = ch_out;
         if (chip->output_m >= 0) {
@@ -843,7 +844,7 @@ static void OPLL_Channel(opll_t *chip) {
         uint8_t mute_r = 1;
         /* TODO: This might be incorrect */
         if ((chip->rm_enable & 0x40)) {
-            switch (chip->cycles) {
+            switch (cycles) {
             case 16: /* HH */
             case 17: /* TOM */
             case 0: /* BD */
@@ -885,7 +886,7 @@ static void OPLL_Channel(opll_t *chip) {
     }
 }
 
-static void OPLL_Operator(opll_t *chip) {
+static INLINE void OPLL_Operator(opll_t *chip, const uint32_t cycles) {
     uint8_t ismod1, ismod2, ismod3;
     uint32_t op_mod;
     uint16_t exp_shift;
@@ -893,20 +894,20 @@ static void OPLL_Operator(opll_t *chip) {
     uint32_t level;
     uint32_t phase;
     int16_t routput;
-    if ((chip->rm_enable & 0x80) && (chip->cycles == 15 || chip->cycles == 16)) {
+    if ((chip->rm_enable & 0x80) && (cycles == 15 || cycles == 16)) {
         ismod1 = 0;
     } else {
-        ismod1 = ((chip->cycles + 1) / 3) & 1;
+        ismod1 = ((cycles + 1) / 3) & 1;
     }
-    if ((chip->rm_enable & 0x40) && (chip->cycles == 13 || chip->cycles == 14)) {
+    if ((chip->rm_enable & 0x40) && (cycles == 13 || cycles == 14)) {
         ismod2 = 0;
     } else {
-        ismod2 = ((chip->cycles + 3) / 3) & 1;
+        ismod2 = ((cycles + 3) / 3) & 1;
     }
-    if ((chip->rm_enable & 0x40) && (chip->cycles == 16 || chip->cycles == 17)) {
+    if ((chip->rm_enable & 0x40) && (cycles == 16 || cycles == 17)) {
         ismod3 = 0;
     } else {
-        ismod3 = (chip->cycles / 3) & 1;
+        ismod3 = (cycles / 3) & 1;
     }
 
     op_mod = 0;
@@ -944,18 +945,18 @@ static void OPLL_Operator(opll_t *chip) {
     chip->op_logsin = logsinrom[phase & 0xff];
     chip->op_neg <<= 1;
     chip->op_neg |= phase >> 9;
-    chip->op_fbsum = (chip->op_fb1[(chip->cycles + 3) % 9] + chip->op_fb2[(chip->cycles + 3) % 9]) >> 1;
+    chip->op_fbsum = (chip->op_fb1[(cycles + 3) % 9] + chip->op_fb2[(cycles + 3) % 9]) >> 1;
 
     if (ismod1) {
-        chip->op_fb2[chip->cycles%9] = chip->op_fb1[chip->cycles%9];
-        chip->op_fb1[chip->cycles%9] = output;
+        chip->op_fb2[cycles%9] = chip->op_fb1[cycles%9];
+        chip->op_fb1[cycles%9] = output;
     }
     chip->op_mod = output&0x1ff;
 
     if (chip->chip_type == opll_type_ds1001) {
         routput = 0;
     } else {
-        switch (chip->cycles) {
+        switch (cycles) {
         case 2:
             routput = chip->ch_out_hh;
             break;
@@ -975,7 +976,7 @@ static void OPLL_Operator(opll_t *chip) {
             routput = 0; /* TODO: Not quite true */
             break;
         }
-        switch (chip->cycles) {
+        switch (cycles) {
         case 15:
             chip->ch_out_hh = output>>3;
             break;
@@ -1002,7 +1003,7 @@ static void OPLL_Operator(opll_t *chip) {
     chip->ch_out = ismod1 ? routput : (output>>3);
 }
 
-static void OPLL_DoRhythm(opll_t *chip) {
+static INLINE void OPLL_DoRhythm(opll_t *chip) {
     uint8_t nbit;
 
     /* Noise */
@@ -1011,12 +1012,12 @@ static void OPLL_DoRhythm(opll_t *chip) {
     chip->rm_noise = (nbit << 22) | (chip->rm_noise >> 1);
 }
 
-static void OPLL_DoLFO(opll_t *chip) {   
+static INLINE void OPLL_DoLFO(opll_t *chip, const uint32_t cycles) {   
     uint8_t am_inc = 0;
     uint8_t am_bit;
     
     /* Update counter */
-    if (chip->cycles == 17) {
+    if (cycles == 17) {
         uint8_t vib_step = ((chip->lfo_counter & 0x3ff) + 1) >> 10;
         chip->lfo_am_step = ((chip->lfo_counter & 0x3f) + 1) >> 6;
         vib_step |= (chip->testmode >> 3) & 0x01;
@@ -1026,15 +1027,15 @@ static void OPLL_DoLFO(opll_t *chip) {
     }
     
     /* LFO AM */
-    if ((chip->lfo_am_step || (chip->testmode & 0x08)) && chip->cycles < 9) {
-        am_inc = chip->lfo_am_dir | (chip->cycles == 0);
+    if ((chip->lfo_am_step || (chip->testmode & 0x08)) && cycles < 9) {
+        am_inc = chip->lfo_am_dir | (cycles == 0);
     }
 
-    if (chip->cycles >= 9) {
+    if (cycles >= 9) {
         chip->lfo_am_car = 0;
     }
 
-    if (chip->cycles == 0) {
+    if (cycles == 0) {
         if (chip->lfo_am_dir && (chip->lfo_am_counter & 0x7f) == 0) {
             chip->lfo_am_dir = 0;
         } else if (!chip->lfo_am_dir && (chip->lfo_am_counter & 0x69) == 0x69) {
@@ -1059,10 +1060,10 @@ static void OPLL_DoLFO(opll_t *chip) {
 }
 
 
-void OPLL_Clock(opll_t *chip, int32_t *buffer) {
+static INLINE void OPLL_ClockAt(opll_t *chip, int32_t *buffer, const uint32_t cycles) {
     buffer[0] = chip->output_m;
     buffer[1] = chip->output_r;
-    if (chip->cycles == 0) {
+    if (cycles == 0) {
         chip->lfo_am_out = (chip->lfo_am_counter >> 3) & 0x0f;
     }
     chip->rm_enable >>= 1;
@@ -1071,32 +1072,63 @@ void OPLL_Clock(opll_t *chip, int32_t *buffer) {
     if (chip->rm_select > rm_num_tc) {
         chip->rm_select = rm_num_tc + 1;
     }
-    if (chip->cycles == 11 && (chip->rm_enable & 0x80) == 0x80) {
+    if (cycles == 11 && (chip->rm_enable & 0x80) == 0x80) {
         chip->rm_select = rm_num_bd0;
     }
-    OPLL_PreparePatch1(chip);
+    OPLL_PreparePatch1(chip, cycles);
 
-    OPLL_Channel(chip);
+    OPLL_Channel(chip, cycles);
 
-    OPLL_PhaseGenerate(chip);
+    OPLL_PhaseGenerate(chip, cycles);
 
-    OPLL_Operator(chip);
+    OPLL_Operator(chip, cycles);
 
     OPLL_PhaseCalcIncrement(chip);
 
-    OPLL_EnvelopeOutput(chip);
+    OPLL_EnvelopeOutput(chip, cycles);
     OPLL_EnvelopeKSLTL(chip);
-    OPLL_EnvelopeGenerate(chip);
+    OPLL_EnvelopeGenerate(chip, cycles);
 
-    OPLL_DoLFO(chip);
+    OPLL_DoLFO(chip, cycles);
     OPLL_DoRhythm(chip);
-    OPLL_PreparePatch2(chip);
-    OPLL_DoRegWrite(chip);
+    OPLL_PreparePatch2(chip, cycles);
+    OPLL_DoRegWrite(chip, cycles);
     OPLL_DoIO(chip);
-    chip->cycles = (chip->cycles + 1) % 18;
+    }
 
+
+/* One output sample: a full round of 18 cycles, starting from cycle 0.
+ * A channel comes out in the step after its own: music on buf[0], drums, at
+ * half volume, on buf[1]. */
+int16_t OPLL_ClockSample(opll_t *chip) {
+    int32_t buf[2];
+    int32_t out = 0;
+    uint32_t cycles;
+
+    for (cycles = 0; cycles < 18; cycles++) {
+        OPLL_ClockAt(chip, buf, cycles);
+        switch (cycles) {
+        case 17: /* hihat? */
+        case 0:  /* tom-tom? */
+            out += buf[1] * 2;
+            break;
+        case 1:  /* bass drum? */
+        case 2:  /* snare drum? */
+        case 3:  /* top cymbal? */
+            out += buf[0] + buf[1] * 2;
+            break;
+        case 7:
+        case 8:
+        case 9:
+        case 13:
+        case 14:
+        case 15:
+            out += buf[0];
+            break;
+        }
+    }
+    return (int16_t)out;
 }
-
 
 void OPLL_Write(opll_t *chip, uint32_t port, uint8_t data) {
     chip->write_data = data;

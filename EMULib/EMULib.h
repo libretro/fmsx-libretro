@@ -67,7 +67,7 @@ extern "C" {
 /** Write up to a given number of samples to audio buffer.  **/
 /** Returns the number of samples written.                  **/
 /*************************************************************/
-unsigned int WriteAudio(int16_t *Data,unsigned int Length);
+unsigned int WriteAudio(const int16_t *Data,unsigned int Length);
 
 #ifdef __cplusplus
 }
