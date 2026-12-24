@@ -18,23 +18,11 @@
 #include "Z80.h"
 #include "Tables.h"
 
-/** INLINE ***************************************************/
-/** C99 standard has "inline", but older compilers used     **/
-/** __inline for the same purpose.                          **/
-/*************************************************************/
-#ifdef __C99__
-#define INLINE static inline
-#else
-#define INLINE static __inline
-#endif
-
 /** System-Dependent Stuff ***********************************/
 /** This is system-dependent code put here to speed things  **/
 /** up. It has to stay inlined to be fast.                  **/
 /*************************************************************/
 extern uint8_t *RAM[];
-INLINE uint8_t OpZ80(uint16_t A) { return(RAM[A>>13][A&0x1FFF]); }
-
 #define OpZ80(A) RdZ80(A)
 
 #define S(Fl)        R->AF.B.l|=Fl

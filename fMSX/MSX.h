@@ -14,6 +14,8 @@
 #ifndef MSX_H
 #define MSX_H
 
+#include <retro_inline.h>
+
 #include "Z80.h"          /* Z80 CPU emulation               */
 #include "V9938.h"        /* V9938 VDP opcode emulation      */
 #include "AY8910.h"       /* AY8910 PSG emulation            */
@@ -26,17 +28,6 @@
 #include <stdint.h>
 
 #include <streams/file_stream.h>
-
-/** INLINE ***************************************************/
-/** C99 standard has "inline", but older compilers've used  **/
-/** __inline for the same purpose.                          **/
-/*************************************************************/
-#undef INLINE
-#ifdef __C99__
-#define INLINE static inline
-#else
-#define INLINE static __inline
-#endif
 
 #ifdef __cplusplus
 extern "C" {

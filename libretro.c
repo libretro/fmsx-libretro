@@ -1,4 +1,4 @@
-#include "libretro.h"
+#include <libretro.h>
 
 #include <assert.h>
 #include <stdio.h>
@@ -12,6 +12,7 @@
 #include <compat/posix_string.h>
 #include <streams/file_stream_transforms.h>
 #include <file/file_path.h>
+#include <retro_dirent.h>
 
 #ifdef PSP
 #include <pspgu.h>
@@ -1574,10 +1575,14 @@ void retro_set_environment(retro_environment_t cb)
 
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_content);
 
-   vfs_iface_info.required_interface_version = 1;
+   vfs_iface_info.required_interface_version = DIRENT_REQUIRED_VFS_VERSION;
    vfs_iface_info.iface                      = NULL;
    if (cb(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &vfs_iface_info))
+   {
       filestream_vfs_init(&vfs_iface_info);
+      path_vfs_init(&vfs_iface_info);
+      dirent_vfs_init(&vfs_iface_info);
+   }
 
    free(up_value);
    free(down_value);

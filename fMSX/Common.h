@@ -37,7 +37,7 @@ static void ClearLine(uint16_t *P,uint16_t C)
 /** Given a color in YJK format, return the corresponding   **/
 /** palette entry.                                          **/
 /*************************************************************/
-INLINE uint16_t YJKColor(int Y,int J,int K)
+static INLINE uint16_t YJKColor(int Y,int J,int K)
 {
   // See http://map.grauw.nl/articles/yjk/
   // YJK566 (17 bits of information, 131072 values) translates to RGB555 (15 bits, 32768 values)
