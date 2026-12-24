@@ -614,7 +614,7 @@ void LmmcEngine(void)
   if ((VDPStatus[2]&0x80)!=0x80) {
     uint8_t SM=ScrMode-5;
 
-    VDPStatus[7]=VDP[44]&=Mask[SM];
+    VDPStatus[7]=VDP[44]&=Mask[SM&3]; /* ScrMode may have changed */
     VDP_PSET(SM, MMC.ADX, MMC.DY, VDP[44], MMC.LO);
     VdpOpsCnt-=GetVdpTimingValue(lmmv_timing);
     VDPStatus[2]|=0x80;
@@ -853,7 +853,7 @@ uint8_t VDPDraw(uint8_t Op)
   int SM;
 
   /* V9938 ops only work in SCREENs 5-8 */
-  if (ScrMode<5)
+  if (ScrMode<5 || ScrMode>8)
     return(0);
 
   SM = ScrMode-5;         /* Screen mode index 0..3  */

@@ -1,3 +1,6 @@
 *.o
 *.a
 *.so
+test/savestate_test
+test/savestate_test.exe
+test/*.ROM
