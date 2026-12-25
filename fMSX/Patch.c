@@ -34,49 +34,25 @@ uint8_t DiskPresent(uint8_t ID)
   return((ID<MAXDRIVES)&&FDD[ID].Data);
 }
 
-/** DiskRead() ***********************************************/
-/** Read requested sector from the drive into a buffer.     **/
+/** DiskSector() *********************************************/
+/** Borrow a 512 byte sector of the disk in the drive.      **/
+/** Returns 0 if there is no such sector.                   **/
 /*************************************************************/
-uint8_t DiskRead(uint8_t ID,uint8_t *Buf,int N)
+static uint8_t *DiskSector(uint8_t ID,int N)
 {
-  uint8_t *P;
-
-  if(ID<MAXDRIVES)
-  {
-    /* Get data pointer to requested sector */
-    P = LinearFDI(&FDD[ID],N);
-    /* If seek operation succeeded, read sector */
-    if(P) memcpy(Buf,P,FDD[ID].SecSize);
-    /* Done */
-    return(!!P);
-  }
-
-  return(0);
+  uint8_t *P = ID<MAXDRIVES? LinearFDI(&FDD[ID],N):0;
+  return(P&&(FDD[ID].SecSize>=512)? P:0);
 }
 
-/** DiskWrite() **********************************************/
-/** Write contents of the buffer into a given sector of the **/
-/** disk.                                                   **/
+/** DiskFill() ***********************************************/
+/** Fill a sector of the disk in the drive with a value.    **/
+/** Returns 0 if there is no such sector.                   **/
 /*************************************************************/
-uint8_t DiskWrite(uint8_t ID,const uint8_t *Buf,int N)
+static uint8_t *DiskFill(uint8_t ID,int N,uint8_t V)
 {
-  uint8_t *P;
-
-  if(ID<MAXDRIVES)
-  {
-    /* Get data pointer to requested sector */
-    P = LinearFDI(&FDD[ID],N);
-    /* If seek operation succeeded, write sector */
-    if(P)
-    {
-      memcpy(P,Buf,FDD[ID].SecSize);
-      FDD[ID].Dirty = 1;
-    }
-    /* Done */
-    return(!!P);
-  }
-
-  return(0);
+  uint8_t *P = DiskSector(ID,N);
+  if(P) { memset(P,V,512);FDD[ID].Dirty=1; }
+  return(P);
 }
 
 /** PatchZ80() ***********************************************/
@@ -101,7 +77,7 @@ void PatchZ80(Z80 *R)
     {  640,2,112,8,1,2 }
   };
 
-  uint8_t Buf[512],Count,PS,SS,N,*P;
+  uint8_t Buf[8],Count,PS,SS,N,*P;
   int J,I,Sector;
   uint16_t Addr;
 
@@ -131,7 +107,7 @@ case 0x4010:
 
   if(!DiskPresent(R->AF.B.h))
   { R->AF.W=0x0201;return; }  /* No disk      -> "Not ready"        */
-  if((int)(R->DE.W)+Count>Info[R->BC.B.l-0xF8].Sectors)
+  if((int)(R->DE.W)+Count>Info[R->BC.B.l&0x07].Sectors)
   { R->AF.W=0x0801;return; }  /* Wrong sector -> "Record not found" */
 
   /* If data does not fit into 64kB address space, trim it */
@@ -148,9 +124,12 @@ case 0x4010:
   if(R->AF.B.l&C_FLAG)
     for(Sector=R->DE.W;Count--;Sector++) /* WRITE */
     {
-      for(J=0;J<512;J++) Buf[J]=RdZ80(Addr++);
-
-      if(DiskWrite(R->AF.B.h,Buf,Sector)) R->BC.B.h--;
+      if((P=DiskSector(R->AF.B.h,Sector)))
+      {
+        for(J=0;J<512;J++) P[J]=RdZ80(Addr++);
+        FDD[R->AF.B.h].Dirty = 1;
+        R->BC.B.h--;
+      }
       else
       {
         R->AF.W=0x0A01;
@@ -162,7 +141,11 @@ case 0x4010:
   else
     for(Sector=R->DE.W;Count--;Sector++) /* READ */
     {
-      if(DiskRead(R->AF.B.h,Buf,Sector)) R->BC.B.h--;
+      if((P=DiskSector(R->AF.B.h,Sector)))
+      {
+        for(J=0;J<512;J++) WrZ80(Addr++,P[J]);
+        R->BC.B.h--;
+      }
       else
       {
         R->AF.W=0x0401;
@@ -170,8 +153,6 @@ case 0x4010:
         OutZ80(0xA8,PS);
         return;
       }
-
-      for(J=0;J<512;J++) WrZ80(Addr++,Buf[J]);
     }
 
   /* Restore slot states */
@@ -239,38 +220,41 @@ case 0x4016:
   /* If no disk, return "Not ready": */
   if(!DiskPresent(R->AF.B.h))    { R->AF.W=0x0201;return; }
   /* If can't read, return "Other error": */
-  if(!DiskRead(R->AF.B.h,Buf,0)) { R->AF.W=0x0C01;return; }
+  if(!(P=DiskSector(R->AF.B.h,0)))  { R->AF.W=0x0C01;return; }
 
-  BytesPerSector  = (int)Buf[0x0C]*256+Buf[0x0B];
-  SectorsPerDisk  = (int)Buf[0x14]*256+Buf[0x13];
-  SectorsPerFAT   = (int)Buf[0x17]*256+Buf[0x16];
-  ReservedSectors = (int)Buf[0x0F]*256+Buf[0x0E];
+  BytesPerSector  = (int)P[0x0C]*256+P[0x0B];
+  SectorsPerDisk  = (int)P[0x14]*256+P[0x13];
+  SectorsPerFAT   = (int)P[0x17]*256+P[0x16];
+  ReservedSectors = (int)P[0x0F]*256+P[0x0E];
  
+  /* Not a disk with a valid boot sector */
+  if(!BytesPerSector||!P[0x0D]) { R->AF.W=0x0C01;return; }
+
   Addr=R->HL.W+1;
-  WrZ80(Addr++,Buf[0x15]);             /* Format ID [F8h-FFh] */
-  WrZ80(Addr++,Buf[0x0B]);             /* Sector size         */
-  WrZ80(Addr++,Buf[0x0C]);
+  WrZ80(Addr++,P[0x15]);             /* Format ID [F8h-FFh] */
+  WrZ80(Addr++,P[0x0B]);             /* Sector size         */
+  WrZ80(Addr++,P[0x0C]);
   J=(BytesPerSector>>5)-1;
   for(I=0;J&(1<<I);I++);
   WrZ80(Addr++,J);                     /* Directory mask/shft */
   WrZ80(Addr++,I);
-  J=Buf[0x0D]-1;
+  J=P[0x0D]-1;
   for(I=0;J&(1<<I);I++);
   WrZ80(Addr++,J);                     /* Cluster mask/shift  */
   WrZ80(Addr++,I+1);
-  WrZ80(Addr++,Buf[0x0E]);             /* Sector # of 1st FAT */
-  WrZ80(Addr++,Buf[0x0F]);
-  WrZ80(Addr++,Buf[0x10]);             /* Number of FATs      */
-  WrZ80(Addr++,Buf[0x11]);             /* Number of dirent-s  */
-  J=ReservedSectors+Buf[0x10]*SectorsPerFAT;
-  J+=32*Buf[0x11]/BytesPerSector;
+  WrZ80(Addr++,P[0x0E]);             /* Sector # of 1st FAT */
+  WrZ80(Addr++,P[0x0F]);
+  WrZ80(Addr++,P[0x10]);             /* Number of FATs      */
+  WrZ80(Addr++,P[0x11]);             /* Number of dirent-s  */
+  J=ReservedSectors+P[0x10]*SectorsPerFAT;
+  J+=32*P[0x11]/BytesPerSector;
   WrZ80(Addr++,J&0xFF);                /* Sector # of data    */
   WrZ80(Addr++,(J>>8)&0xFF);
-  J=(SectorsPerDisk-J)/Buf[0x0D];
+  J=(SectorsPerDisk-J)/P[0x0D];
   WrZ80(Addr++,J&0xFF);                /* Number of clusters  */
   WrZ80(Addr++,(J>>8)&0xFF);
-  WrZ80(Addr++,Buf[0x16]);             /* Sectors per FAT     */
-  J=ReservedSectors+Buf[0x10]*SectorsPerFAT;
+  WrZ80(Addr++,P[0x16]);             /* Sectors per FAT     */
+  J=ReservedSectors+P[0x10]*SectorsPerFAT;
   WrZ80(Addr++,J&0xFF);                /* Sector # of dir.    */
   WrZ80(Addr,(J>>8)&0xFF);
 
@@ -320,30 +304,27 @@ case 0x401C:
   *P++=Info[N].Heads;*P=0x00;      /* Number of heads     */
 
   /* If can't write bootblock, return "Write protected": */
-  if(!DiskWrite(R->DE.B.h,BootBlock,0)) { R->AF.W=0x0001;return; };
+  if(!(P=DiskFill(R->DE.B.h,0,0x00))) { R->AF.W=0x0001;return; }
+  memcpy(P,BootBlock,sizeof(BootBlock)<512? sizeof(BootBlock):512);
 
   /* Writing FATs: */
   for(Sector=1,J=0;J<2;J++)
   {
-    Buf[0]=N+0xF8;
-    Buf[1]=Buf[2]=0xFF;
-    memset(Buf+3,0x00,509);
-
-    if(!DiskWrite(R->DE.B.h,Buf,Sector++)) { R->AF.W=0x0A01;return; }
-
-    memset(Buf,0x00,512);
+    if(!(P=DiskFill(R->DE.B.h,Sector++,0x00))) { R->AF.W=0x0A01;return; }
+    P[0]=N+0xF8;
+    P[1]=P[2]=0xFF;
 
     for(I=Info[N].PerFAT;I>1;I--)
-      if(!DiskWrite(R->DE.B.h,Buf,Sector++)) { R->AF.W=0x0A01;return; }
+      if(!DiskFill(R->DE.B.h,Sector++,0x00)) { R->AF.W=0x0A01;return; }
   }
 
   J=Info[N].Names/16;                     /* Directory size */
   I=Info[N].Sectors-2*Info[N].PerFAT-J-1; /* Data size */
 
-  for(memset(Buf,0x00,512);J;J--)
-    if(!DiskWrite(R->DE.B.h,Buf,Sector++)) { R->AF.W=0x0A01;return; }
-  for(memset(Buf,0xFF,512);I;I--)
-    if(!DiskWrite(R->DE.B.h,Buf,Sector++)) { R->AF.W=0x0A01;return; }
+  for(;J;J--)
+    if(!DiskFill(R->DE.B.h,Sector++,0x00)) { R->AF.W=0x0A01;return; }
+  for(;I;I--)
+    if(!DiskFill(R->DE.B.h,Sector++,0xFF)) { R->AF.W=0x0A01;return; }
 
   /* Return success      */
   R->AF.B.l&=~C_FLAG;

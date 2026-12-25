@@ -1,4 +1,4 @@
-# Savestate regression test: "make check" builds the core's sources into a
+# Savestate and frame output regression test: "make check" builds the core's sources into a
 # test program and runs it. Works on Linux and on Windows (MSYS2 MINGW64).
 CC       ?= gcc
 CORE_DIR := ..

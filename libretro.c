@@ -27,7 +27,6 @@
 static bool video_mode_dynamic=false;
 static unsigned frame_number=0;
 static unsigned fps;
-static uint16_t* image_buffer;
 static unsigned image_buffer_width;
 static unsigned image_buffer_height;
 
@@ -123,14 +122,28 @@ static bool overscan = false;
 #define OverscanMode        (overscan)
 #define OddPage             (frame_number&1)
 
-#define XBuf image_buffer
-#define WBuf image_buffer
+/* Frames are drawn into the frontend's own buffer where it lends one, and
+ * into image_buffer otherwise. image_buffer fits any mode: 512 pixels wide,
+ * all scanlines, twice for an interlaced screen. */
+#define FRAME_PITCH         (2*WIDTH)
+#define FRAME_ROWS          (2*(MAX_HEIGHT+2*BORDER+16))
+static uint16_t *image_buffer;
+static uint16_t *FrameBuf;      /* buffer of the frame being drawn */
+static int      FramePitch;     /* its pitch, in pixels */
+static int      FrameLent;      /* width of a lent buffer, 0 if it is ours */
+static int      FrameRows;      /* rows drawn so far */
+static uint16_t FrameBorder;    /* border color, for rows not drawn */
+static bool     FrameDrawn;     /* false: nothing drawn since the last frame */
 int LastScanline;
-#include "CommonMux.h"
+
+static void BeginFrame(int wide);
+static bool FrameHasLine(int row, int width);
+#include "Common.h"
+#include "Wide.h"
 
 static bool libretro_supports_bitmasks = false;
-
-static retro_perf_tick_t max_frame_ticks = 0;
+static bool can_dupe = false;
+static bool running = false;
 
 static unsigned port0_device;
 
@@ -138,7 +151,7 @@ typedef struct
 {
    int retro;
    int fmsx;
-   char *name;
+   const char *name;
 }keymap_t;
 keymap_t keymap[] = // only need to map the 88 basic keys; not SHIFTed ones
 {
@@ -309,6 +322,29 @@ keymap_t joymap[] = // MSX joystick
 { RETRO_DEVICE_ID_JOYPAD_B,     JST_FIREB },
 };
 
+/* Options of the custom keyboard, in the order they are listed, with the
+ * entry of keybemu1_map (defaults) and keybemu2_map each one belongs to */
+#define CUSTOM_KEYS 16
+static const struct { const char *key; const char *name; int index; } custom_keys[CUSTOM_KEYS] =
+{
+   { "fmsx_custom_keyboard_up",     "up",      0 },
+   { "fmsx_custom_keyboard_down",   "down",    1 },
+   { "fmsx_custom_keyboard_left",   "left",    2 },
+   { "fmsx_custom_keyboard_right",  "right",   3 },
+   { "fmsx_custom_keyboard_a",      "a",       5 },
+   { "fmsx_custom_keyboard_b",      "b",       4 },
+   { "fmsx_custom_keyboard_y",      "y",       7 },
+   { "fmsx_custom_keyboard_x",      "x",       6 },
+   { "fmsx_custom_keyboard_start",  "start",   9 },
+   { "fmsx_custom_keyboard_select", "select",  8 },
+   { "fmsx_custom_keyboard_l",      "l",      10 },
+   { "fmsx_custom_keyboard_r",      "r",      11 },
+   { "fmsx_custom_keyboard_l2",     "l2",     12 },
+   { "fmsx_custom_keyboard_r2",     "r2",     13 },
+   { "fmsx_custom_keyboard_l3",     "l3",     14 },
+   { "fmsx_custom_keyboard_r3",     "r3",     15 }
+};
+
 static int custom_keyboard_name_to_fmsx(const char *name)
 {
     int i;
@@ -318,7 +354,7 @@ static int custom_keyboard_name_to_fmsx(const char *name)
     return 0;
 }
 
-static char *custom_keyboard_fmsx_to_name(int fmsx)
+static const char *custom_keyboard_fmsx_to_name(int fmsx)
 {
     int i;
     for(i=0; i<sizeof(keymap)/sizeof(keymap_t);i++)
@@ -327,9 +363,18 @@ static char *custom_keyboard_fmsx_to_name(int fmsx)
     return "";
 }
 
+/* Port 2 is a joystick whatever is in port 1 */
+#define DESCRIPTORS_PORT2 \
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "Stick Left" }, \
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,       "Stick Up" }, \
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "Stick Down" }, \
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Stick Right" }, \
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A,          "Fire A" }, \
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B,          "Fire B" },
+
 static void set_input_descriptors(void)
 {
-   struct retro_input_descriptor descriptors_keyb_emu0[] = {
+   static const struct retro_input_descriptor descriptors_keyb_emu0[] = {
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "Stick Left" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,       "Stick Up" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "Stick Down" },
@@ -346,9 +391,10 @@ static void set_input_descriptors(void)
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,           "Ctrl" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,          "Enter" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,         "Escape" },
-      { 0 },
+      DESCRIPTORS_PORT2
+      { 0 }
    };
-   struct retro_input_descriptor descriptors_keyb_emu1[] = {
+   static const struct retro_input_descriptor descriptors_keyb_emu1[] = {
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "Arrow Left" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,       "Arrow Up" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "Arrow Down" },
@@ -365,7 +411,8 @@ static void set_input_descriptors(void)
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,           "Ctrl" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,             "F5" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,         "Escape" },
-      { 0 },
+      DESCRIPTORS_PORT2
+      { 0 }
    };
    struct retro_input_descriptor descriptors_keyb_emu2[] = {
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,     custom_keyboard_fmsx_to_name(keybemu2_map[0].fmsx) },
@@ -384,71 +431,65 @@ static void set_input_descriptors(void)
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     custom_keyboard_fmsx_to_name(keybemu2_map[13].fmsx) },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,     custom_keyboard_fmsx_to_name(keybemu2_map[14].fmsx) },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,     custom_keyboard_fmsx_to_name(keybemu2_map[15].fmsx) },
-      { 0 },
+      DESCRIPTORS_PORT2
+      { 0 }
    };
-   struct retro_input_descriptor descriptors_joystick0[] = {
+   static const struct retro_input_descriptor descriptors_joystick0[] = {
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "Stick Left" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,       "Stick Up" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "Stick Down" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Stick Right" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A,          "Fire A" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B,          "Fire B" },
-      { 0 },
+      DESCRIPTORS_PORT2
+      { 0 }
    };
-   struct retro_input_descriptor descriptors_joystick1[] = {
-      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "Stick Left" },
-      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,       "Stick Up" },
-      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "Stick Down" },
-      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Stick Right" },
-      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A,          "Fire A" },
-      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B,          "Fire B" },
-      { 0 },
+   static const struct retro_input_descriptor descriptors_other[] = {
+      DESCRIPTORS_PORT2
+      { 0 }
    };
-   struct retro_input_descriptor descriptors[32];
-   struct retro_input_descriptor *out_ptr = descriptors;
-   struct retro_input_descriptor *in_ptr;
+   const struct retro_input_descriptor *descriptors = descriptors_other;
 
    if (port0_device == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0))
-      in_ptr = descriptors_keyb_emu0;
+      descriptors = descriptors_keyb_emu0;
    else if (port0_device == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1))
-      in_ptr = descriptors_keyb_emu1;
+      descriptors = descriptors_keyb_emu1;
    else if (port0_device == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 2))
-      in_ptr = descriptors_keyb_emu2;
+      descriptors = descriptors_keyb_emu2;
    else if (port0_device == RETRO_DEVICE_JOYPAD)
-      in_ptr = descriptors_joystick0;
-   else
-      in_ptr = NULL;
+      descriptors = descriptors_joystick0;
 
-   if(in_ptr)
-   {
-      while(in_ptr->description)
-         *(out_ptr++) = *(in_ptr)++;
-   }
-
-   in_ptr = descriptors_joystick1;
-   while(in_ptr->description)
-      *(out_ptr++) = *(in_ptr)++;
-
-   out_ptr->description = NULL;
-
-   environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
+   environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*)descriptors);
 }
 
-static char *custom_keyboard_values(char *prefix, char *def)
+/* Room for the values of one custom keyboard option */
+#define CUSTOM_KEYBOARD_VALUES 1024
+
+/* Append text at out, which ends at end. Returns the new end of the string. */
+static char *append(char *out, char *end, const char *text)
 {
-    int i;
-    char values[4096];
-    values[0]=0;
-    strcat(values, prefix);
-    strcat(values, def);
-    for(i=0; i<sizeof(keymap)/sizeof(keymap_t);i++)
-    {
-        if ((i > 0 && !strcmp(keymap[i-1].name, keymap[i].name)) || !strcmp(keymap[i].name, def))
-           continue;
-        strcat(values, "|");
-        strcat(values, keymap[i].name);
-    }
-    return strdup(values);
+   while (*text && out < end)
+      *out++ = *text++;
+   *out = '\0';
+   return out;
+}
+
+/* Write the option definition "description; default|others" to values */
+static void custom_keyboard_values(char *values, const char *description, const char *def)
+{
+   int i;
+   char *end = values + CUSTOM_KEYBOARD_VALUES - 1;
+   char *out = append(values, end, description);
+
+   out = append(out, end, "; ");
+   out = append(out, end, def);
+   for (i = 0; i < sizeof(keymap)/sizeof(keymap_t); i++)
+   {
+      if ((i > 0 && !strcmp(keymap[i-1].name, keymap[i].name)) || !strcmp(keymap[i].name, def))
+         continue;
+      out = append(out, end, "|");
+      out = append(out, end, keymap[i].name);
+   }
 }
 
 static void flush_disk(void)
@@ -705,6 +746,60 @@ static void cleanup_sram(void)
    sram_size = 0;
 }
 
+/* Take a frame back from a buffer that no longer suits it */
+static void own_frame(void)
+{
+   int row;
+   int rows = FrameRows < HEIGHT ? FrameRows : HEIGHT;
+
+   for (row = 0; row < rows; row++)
+      memcpy(image_buffer + row * FRAME_PITCH, FrameBuf + row * FramePitch,
+            FrameLent * sizeof(uint16_t));
+   FrameBuf   = image_buffer;
+   FramePitch = FRAME_PITCH;
+   FrameLent  = 0;
+}
+
+/* Start a frame, on its first scanline */
+static void BeginFrame(int wide)
+{
+#ifndef PSP
+   /* Interlaced frames build on the previous one, and the height of overscan
+    * ones is not known yet */
+   if (!HiResMode && !OverscanMode)
+   {
+      struct retro_framebuffer fb = {0};
+
+      fb.width        = WIDTH << wide;
+      fb.height       = HEIGHT;
+      fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb)
+            && fb.data && fb.format == RETRO_PIXEL_FORMAT_RGB565
+            && !(fb.pitch & 1) && fb.pitch >= fb.width * sizeof(uint16_t))
+      {
+         FrameBuf   = (uint16_t*)fb.data;
+         FramePitch = fb.pitch / sizeof(uint16_t);
+         FrameLent  = fb.width;
+      }
+   }
+#endif
+   FrameRows = 0;
+}
+
+/* Whether a row is on the frame. Called before anything is drawn on it. */
+static bool FrameHasLine(int row, int width)
+{
+   if (FrameLent)
+   {
+      if (row >= HEIGHT)
+         return false;
+      if (width > FrameLent || HiResMode)
+         own_frame();
+   }
+   FrameDrawn = true;
+   return true;
+}
+
 static void set_image_buffer_size(uint8_t screen_mode)
 {
    image_buffer_height = (LastScanline<HEIGHT || !OverscanMode) ? HEIGHT : (LastScanline+1);
@@ -718,8 +813,16 @@ static void set_image_buffer_size(uint8_t screen_mode)
       image_buffer_height <<= 1;
 }
 
+/* What the machine is built from. Changes take effect with the next content. */
+#define MODE_HARDWARE (MSX_MODEL|MSX_JOYSTICKS|0x0000FF00|MSX_GUESSA|MSX_GUESSB \
+      |MSX_GMASTER|MSX_NO_MEGARAM|MSX_PATCHBDOS|MSX_FIXEDFONT|MSX_MSXDOS2)
+
 static void check_variables(void)
 {
+   int i;
+   int OldMode      = Mode;
+   int OldRAMPages  = RAMPages;
+   int OldVRAMPages = VRAMPages;
    bool reset_sfx = false;
    struct retro_variable var;
    int ModeRAM = 0;
@@ -729,6 +832,8 @@ static void check_variables(void)
    var.value = NULL;
 
    Mode = 0;
+   video_mode_dynamic = false;
+   phantom_disk = false;
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
    {
@@ -964,38 +1069,24 @@ static void check_variables(void)
         Mode |= MSX_FIXEDFONT;
    }
 
-   var.key = "fmsx_custom_keyboard_up"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[0].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_down"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[1].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_left"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[2].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_right"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[3].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_b"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[4].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_a"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[5].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_x"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[6].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_y"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[7].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_select"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[8].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_start"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[9].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_l"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[10].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_r"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[11].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_l2"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[12].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_r2"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[13].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_l3"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[14].fmsx = custom_keyboard_name_to_fmsx(var.value);
-   var.key = "fmsx_custom_keyboard_r3"; var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value) keybemu2_map[15].fmsx = custom_keyboard_name_to_fmsx(var.value);
+   for (i = 0; i < CUSTOM_KEYS; i++)
+   {
+      var.key   = custom_keys[i].key;
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+         keybemu2_map[custom_keys[i].index].fmsx = custom_keyboard_name_to_fmsx(var.value);
+   }
+
+   if (running)
+   {
+      Mode      = (Mode & ~MODE_HARDWARE) | (OldMode & MODE_HARDWARE);
+      RAMPages  = OldRAMPages;
+      VRAMPages = OldVRAMPages;
+      VPeriod   = (VIDEO(MSX_PAL)? VPERIOD_PAL:VPERIOD_NTSC)/6;
+   }
+
+   /* The picture is complete when nothing more is drawn of it */
+   ExitLine = overscan ? 256 : 212;
 
    update_fps();
 }
@@ -1182,7 +1273,13 @@ bool retro_load_game(const struct retro_game_info *info)
    if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
       return false;
 
-   image_buffer = (uint16_t*)malloc(640*480*sizeof(uint16_t));
+   image_buffer = (uint16_t*)calloc(FRAME_PITCH*FRAME_ROWS, sizeof(uint16_t));
+   if (!image_buffer)
+      return false;
+   FrameBuf   = image_buffer;
+   FramePitch = FRAME_PITCH;
+   FrameLent  = 0;
+   FrameDrawn = false;
 
    environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &ProgDir);
 
@@ -1206,8 +1303,6 @@ bool retro_load_game(const struct retro_game_info *info)
    default:
       break;
    }
-
-   UPeriod=100;
 
    if (info && path_is_valid(info->path))
    {
@@ -1242,7 +1337,9 @@ bool retro_load_game(const struct retro_game_info *info)
       {
          if (!read_m3u(info->path))
             return false;
-         set_image_index(0);
+         /* StartMSX() inserts it */
+         strcpy(DSKName_buffer, disk_paths[0]);
+         DSKName[0] = DSKName_buffer;
          disk_inserted = true;
          attach_disk_swap_interface();
          have_image = true;
@@ -1292,7 +1389,13 @@ bool retro_load_game(const struct retro_game_info *info)
    InitSound(SND_RATE);
    SetChannels(255/MAXCHANNELS, (1<<MAXCHANNELS)-1);
 
-   StartMSX(Mode,RAMPages,VRAMPages);
+   if (!StartMSX(Mode,RAMPages,VRAMPages))
+   {
+      TrashMSX();
+      free(image_buffer);
+      image_buffer = NULL;
+      return false;
+   }
    if (!have_image && phantom_disk)
    {
       if (info && (dot = strrchr(info->path, '.')) && !strcasecmp(dot, ".dsk"))
@@ -1305,6 +1408,7 @@ bool retro_load_game(const struct retro_game_info *info)
    if (require_disk_rom && !DiskROMLoaded)
       show_message("DISK.ROM not loaded; content will not start", 10 * fps);
    setup_tape_autotype();
+   running = true;
 
    // retro_get_memory_size/data not yet invoked at this point
    return true;
@@ -1341,17 +1445,21 @@ unsigned int Mouse(uint8_t N)
    return 0;
 }
 
-void PutImage(void)
+static void PutImage(void)
 {
+#ifndef PSP
+   int row;
+#endif
+
    set_image_buffer_size(ScrMode);
 
 #ifdef PSP
    static unsigned int __attribute__((aligned(16))) d_list[32];
    void* const texture_vram_p = (void*) (0x44200000 - (640 * 480)); // max VRAM address - frame size
 
-   sceKernelDcacheWritebackRange(XBuf, 256*240 );
+   sceKernelDcacheWritebackAll();
    sceGuStart(GU_DIRECT, d_list);
-   sceGuCopyImage(GU_PSM_5650, 0, 0, image_buffer_width, image_buffer_height, image_buffer_width, image_buffer, 0, 0, image_buffer_width, texture_vram_p);
+   sceGuCopyImage(GU_PSM_5650, 0, 0, image_buffer_width, image_buffer_height, FRAME_PITCH, image_buffer, 0, 0, image_buffer_width, texture_vram_p);
 
    sceGuTexSync();
    sceGuTexImage(0, 512, 256, image_buffer_width, texture_vram_p);
@@ -1362,8 +1470,24 @@ void PutImage(void)
 
    video_cb(texture_vram_p, image_buffer_width, image_buffer_height, image_buffer_width * sizeof(uint16_t));
 #else
-   video_cb(image_buffer, image_buffer_width, image_buffer_height, image_buffer_width * sizeof(uint16_t));
+   if (FrameLent)
+   {
+      if (image_buffer_width != FrameLent)
+         own_frame();
+      else /* a lent buffer starts out undefined */
+         for (row = FrameRows; row < HEIGHT; row++)
+            FillLine(FrameBuf + row * FramePitch, FrameBorder, FrameLent);
+   }
+
+   if (FrameDrawn || !can_dupe)
+      video_cb(FrameBuf, image_buffer_width, image_buffer_height, FramePitch * sizeof(uint16_t));
+   else /* a state from the end of the picture: there is none to show yet */
+      video_cb(NULL, image_buffer_width, image_buffer_height, FramePitch * sizeof(uint16_t));
 #endif
+   FrameBuf   = image_buffer;
+   FramePitch = FRAME_PITCH;
+   FrameLent  = 0;
+   FrameDrawn = false;
    frame_number++;
 
    update_fps();
@@ -1405,6 +1529,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code) {}
 void retro_unload_game(void)
 {
    // when this is invoked, data is already saved to .rtc/.srm
+   running = false;
    if (image_buffer)
       free(image_buffer);
 
@@ -1495,23 +1620,7 @@ void retro_set_environment(retro_environment_t cb)
       { port1, 1 },
       { 0 },
    };
-   char* up_value = custom_keyboard_values("Custom keyboard RetroPad up; ",         custom_keyboard_fmsx_to_name(keybemu1_map[ 0].fmsx));
-   char* down_value = custom_keyboard_values("Custom keyboard RetroPad down; ",     custom_keyboard_fmsx_to_name(keybemu1_map[ 1].fmsx));
-   char* left_value = custom_keyboard_values("Custom keyboard RetroPad left; ",     custom_keyboard_fmsx_to_name(keybemu1_map[ 2].fmsx));
-   char* right_value = custom_keyboard_values("Custom keyboard RetroPad right; ",   custom_keyboard_fmsx_to_name(keybemu1_map[ 3].fmsx));
-   char* b_value = custom_keyboard_values("Custom keyboard RetroPad b; ",           custom_keyboard_fmsx_to_name(keybemu1_map[ 4].fmsx));
-   char* a_value = custom_keyboard_values("Custom keyboard RetroPad a; ",           custom_keyboard_fmsx_to_name(keybemu1_map[ 5].fmsx));
-   char* x_value = custom_keyboard_values("Custom keyboard RetroPad x; ",           custom_keyboard_fmsx_to_name(keybemu1_map[ 6].fmsx));
-   char* y_value = custom_keyboard_values("Custom keyboard RetroPad y; ",           custom_keyboard_fmsx_to_name(keybemu1_map[ 7].fmsx));
-   char* select_value = custom_keyboard_values("Custom keyboard RetroPad select; ", custom_keyboard_fmsx_to_name(keybemu1_map[ 8].fmsx));
-   char* start_value = custom_keyboard_values("Custom keyboard RetroPad start; ",   custom_keyboard_fmsx_to_name(keybemu1_map[ 9].fmsx));
-   char* l_value = custom_keyboard_values("Custom keyboard RetroPad l; ",           custom_keyboard_fmsx_to_name(keybemu1_map[10].fmsx));
-   char* r_value = custom_keyboard_values("Custom keyboard RetroPad r; ",           custom_keyboard_fmsx_to_name(keybemu1_map[11].fmsx));
-   char* l2_value = custom_keyboard_values("Custom keyboard RetroPad l2; ",         custom_keyboard_fmsx_to_name(keybemu1_map[12].fmsx));
-   char* r2_value = custom_keyboard_values("Custom keyboard RetroPad r2; ",         custom_keyboard_fmsx_to_name(keybemu1_map[13].fmsx));
-   char* l3_value = custom_keyboard_values("Custom keyboard RetroPad l3; ",         custom_keyboard_fmsx_to_name(keybemu1_map[14].fmsx));
-   char* r3_value = custom_keyboard_values("Custom keyboard RetroPad r3; ",         custom_keyboard_fmsx_to_name(keybemu1_map[15].fmsx));
-   const struct retro_variable vars[] = {
+   static struct retro_variable vars[] = {
       { "fmsx_mode", "MSX Mode; MSX2+|MSX1|MSX2" },
       { "fmsx_video_mode", "MSX Video Mode; NTSC|PAL|Dynamic" },
       { "fmsx_hires", "Support high resolution; Off|Interlaced|Progressive" },
@@ -1540,26 +1649,35 @@ void retro_set_environment(retro_environment_t cb)
       { "fmsx_flush_disk", "Save disk changes; Never|Immediate|On close|To/From SRAM" },
       { "fmsx_phantom_disk", "Create empty disk when none loaded; No|Yes" },
       { "fmsx_dos2", "Load MSXDOS2.ROM when found; No|Yes" },
-      { "fmsx_custom_keyboard_up", up_value},
-      { "fmsx_custom_keyboard_down", down_value},
-      { "fmsx_custom_keyboard_left", left_value},
-      { "fmsx_custom_keyboard_right", right_value},
-      { "fmsx_custom_keyboard_a", a_value},
-      { "fmsx_custom_keyboard_b", b_value},
-      { "fmsx_custom_keyboard_y", y_value},
-      { "fmsx_custom_keyboard_x", x_value},
-      { "fmsx_custom_keyboard_start", start_value},
-      { "fmsx_custom_keyboard_select", select_value},
-      { "fmsx_custom_keyboard_l", l_value},
-      { "fmsx_custom_keyboard_r", r_value},
-      { "fmsx_custom_keyboard_l2", l2_value},
-      { "fmsx_custom_keyboard_r2", r2_value},
-      { "fmsx_custom_keyboard_l3", l3_value},
-      { "fmsx_custom_keyboard_r3", r3_value},
-      { NULL, NULL },
+      { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL },
+      { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL },
+      { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL },
+      { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL },
+      { NULL, NULL }
    };
+   struct retro_variable *keys = &vars[sizeof(vars)/sizeof(vars[0]) - 1 - CUSTOM_KEYS];
+   char *values = (char*)malloc(CUSTOM_KEYS * CUSTOM_KEYBOARD_VALUES);
+   int i;
 
    environ_cb = cb;
+
+   for (i = 0; i < CUSTOM_KEYS; i++)
+   {
+      keys[i].key   = NULL;
+      keys[i].value = NULL;
+      if (values)
+      {
+         char *value = values + i * CUSTOM_KEYBOARD_VALUES;
+         char description[64];
+
+         snprintf(description, sizeof(description), "Custom keyboard RetroPad %s",
+               custom_keys[i].name);
+         custom_keyboard_values(value, description,
+               custom_keyboard_fmsx_to_name(keybemu1_map[custom_keys[i].index].fmsx));
+         keys[i].key   = custom_keys[i].key;
+         keys[i].value = value;
+      }
+   }
 
    cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
    cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)vars);
@@ -1575,22 +1693,8 @@ void retro_set_environment(retro_environment_t cb)
       dirent_vfs_init(&vfs_iface_info);
    }
 
-   free(up_value);
-   free(down_value);
-   free(left_value);
-   free(right_value);
-   free(a_value);
-   free(b_value);
-   free(y_value);
-   free(x_value);
-   free(start_value);
-   free(select_value);
-   free(l_value);
-   free(r_value);
-   free(l2_value);
-   free(r2_value);
-   free(l3_value);
-   free(r3_value);
+   /* The frontend has copied what it needs */
+   free(values);
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
@@ -1635,9 +1739,11 @@ void retro_run(void)
       }
    }
 
-   for (i=0; i < sizeof(Keys)/2; i++)
-      if(i != KBD_SPACE || !(OPTION(MSX_AUTOSPACE)))
-         KBD_RES(i);
+   /* release all keys; SPACE stays as it is if it is on autofire */
+   j = OPTION(MSX_AUTOSPACE) ? ~KeyState[Keys[KBD_SPACE][0]] & Keys[KBD_SPACE][1] : 0;
+   for (i = 0; i < 16; i++)
+      KeyState[i] = 0xFF;
+   KeyState[Keys[KBD_SPACE][0]] &= ~j;
 
    joystate = 0;
 
@@ -1685,10 +1791,10 @@ void retro_run(void)
 
    handle_tape_autotype();
 
+   UpdateInput();
    RunZ80(&CPU);
    RenderAndPlayAudio(SND_RATE / fps);
-
-   fflush(stdout);
+   PutImage();
 
    // debounce 1s before flushing to .DSK or SRAM memory
    if((disk_flush==FLUSH_IMMEDIATE||disk_flush==FLUSH_TO_SRAM) && FDD[0].Dirty && ++FDD[0].Dirty >= fps)
@@ -1733,6 +1839,8 @@ void retro_init(void)
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, NULL))
       libretro_supports_bitmasks = true;
+   if (!environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &can_dupe))
+      can_dupe = false;
 }
 
 void retro_deinit(void)

@@ -1,5 +1,6 @@
 #include "SHA1.h"
 
+#include <string.h>
 #include <streams/file_stream_transforms.h>
 
 #define ROTATE(Data,Shift) \
@@ -144,7 +145,7 @@ int ComputeSHA1(SHA1 *State)
 
 int InputSHA1(SHA1 *State,const unsigned char *Data,unsigned int Size)
 {
-  unsigned int J;
+  unsigned int N;
 
   if(State->Done || State->Error)
   {
@@ -152,31 +153,24 @@ int InputSHA1(SHA1 *State,const unsigned char *Data,unsigned int Size)
     return(0);
   }
 
-  // Make sure buffer is not full
-  ProcessSHA1(State);
-
-  // No data, nothing to process
-  if(!Size) return(1);
-
-  // Push input data into the buffer
-  for(J=0 ; !State->Error && (J<Size) ; ++J)
+  while(Size)
   {
-    State->Buf[State->Ptr++] = Data[J];
-    State->LenL = (State->LenL+8) & 0xFFFFFFFF;
+    // Make sure buffer is not full
+    ProcessSHA1(State);
 
-    if(!State->LenL)
-    {
-      State->LenH = (State->LenH+1)&0xFFFFFFFF;
-      if(!State->LenH)
-      {
-        State->Error = 1;
-        return(0);
-      }
-    }
+    N = sizeof(State->Buf)-State->Ptr;
+    N = Size<N? Size:N;
+    memcpy(State->Buf+State->Ptr,Data,N);
+    State->Ptr += N;
+    Data       += N;
+    Size       -= N;
 
-    if(State->Ptr>=sizeof(State->Buf)) ProcessSHA1(State);
+    // Message length is in bits
+    State->LenL = (State->LenL+(N<<3)) & 0xFFFFFFFF;
+    if(State->LenL<(N<<3)) State->LenH = (State->LenH+1) & 0xFFFFFFFF;
   }
 
+  ProcessSHA1(State);
   return(1);
 }
 
@@ -194,28 +188,31 @@ const char *OutputSHA1(SHA1 *State,char *Output,unsigned int Size)
   return(Output);
 }
 
-char* SHA1Sum(const char* FileName)
+const char *SHA1Sum(const char *FileName,char *Output,unsigned int Size)
 {
-  char* S;
+  unsigned char Buf[1024];
+  const unsigned char *P;
   SHA1 C;
-  uint8_t *Buf;
-  int Len;
+  int64_t Len;
   RFILE *F;
 
-  /* Open file and find its size */
   if(!(F=rfopen(FileName,"rb"))) return(0);
-  if(rfseek(F,0,SEEK_END)<0)    { rfclose(F);return(0); }
-  if((Len=rftell(F))<=0)        { rfclose(F);return(0); }
-  filestream_rewind(F);
-  Buf=malloc(Len);
-  if(rfread(Buf,1,Len,F)!=Len)  { free(Buf);rfclose(F);return(0); }
+
+  /* Hash the data where the stream has it, if it can lend it */
+  ResetSHA1(&C);
+  for(;;)
+  {
+    P = 0;
+    if((Len=filestream_view(F,0x10000,&P))<0)
+    {
+      Len = rfread(Buf,1,sizeof(Buf),F);
+      P   = Buf;
+    }
+    if(Len<=0) break;
+    InputSHA1(&C,P,(unsigned int)Len);
+  }
   rfclose(F);
 
-  ResetSHA1(&C);
-  InputSHA1(&C,Buf,Len);
-  free(Buf);
-  S=malloc(41);
-  if(!ComputeSHA1(&C) || !OutputSHA1(&C,S,41))  { free(S);return 0; }
-
-  return S;
+  if(Len||(!C.LenL&&!C.LenH)||!ComputeSHA1(&C)) return(0);
+  return(OutputSHA1(&C,Output,Size));
 }

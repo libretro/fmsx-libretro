@@ -60,13 +60,12 @@ extern retro_log_printf_t log_cb;
 
 /** User-defined parameters for fMSX *************************/
 int  Mode        = MSX_MSX2|MSX_NTSC|MSX_MSXDOS2|MSX_GUESSA|MSX_GUESSB;
-uint8_t UPeriod  = 75;             /* % of frames to draw    */
 int  VPeriod     = CPU_VPERIOD;    /* CPU cycles per VBlank  */
 int  HPeriod     = CPU_HPERIOD;    /* CPU cycles per HBlank  */
 int  RAMPages    = 4;              /* Number of RAM pages    */
 int  VRAMPages   = 2;              /* Number of VRAM pages   */
 int  VRAMPageMask = 0x01;          /* VRAM page mask */
-uint8_t ExitNow     = 0;           /* 1 = Exit the emulator  */
+int  ExitLine       = 212;         /* LoopZ80() returns to the caller here */
 
 /** Main hardware: CPU, RAM, VRAM, mappers *******************/
 Z80 CPU;                           /* Z80 CPU state and regs */
@@ -121,9 +120,9 @@ RFILE *CasStream;
 uint8_t tape_type = NO_TAPE;
 #define TAPE_HEADER_LEN 10
 // header values copied from openMSX CasImage.cc
-const char ASCII_HEADER[TAPE_HEADER_LEN]  = { 0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA };
-const char BINARY_HEADER[TAPE_HEADER_LEN] = { 0xD0,0xD0,0xD0,0xD0,0xD0,0xD0,0xD0,0xD0,0xD0,0xD0 };
-const char BASIC_HEADER[TAPE_HEADER_LEN]  = { 0xD3,0xD3,0xD3,0xD3,0xD3,0xD3,0xD3,0xD3,0xD3,0xD3 };
+#define ASCII_HEADER  0xEA
+#define BINARY_HEADER 0xD0
+#define BASIC_HEADER  0xD3
 
 /** Kanji font ROM *******************************************/
 uint8_t *Kanji;                       /* Kanji ROM 4096x32      */
@@ -445,8 +444,7 @@ int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
 
   int *T,I,J,K;
   uint8_t *P;
-  uint16_t A;
-  char *sha1;
+  char sha1[41];
   int FirstCart=0;
 
   /*** STARTUP CODE starts here: ***/
@@ -470,7 +468,6 @@ int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
   WorkDir     = 0;
   SaveCMOS    = 0;
   FMPACKey    = 0x0000;
-  ExitNow     = 1; // libretro-fmsx: exit LoopZ80() always at scanline 192 to process a.o. controller inputs
   NChunks     = 0;
   CheatsON    = 0;
   CheatCount  = 0;
@@ -487,9 +484,6 @@ int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
     SRAMName[J] = 0;
     SaveSRAM[J] = 0;
   }
-
-  /* UPeriod has to be in 1%..100% range */
-  UPeriod=UPeriod<1? 1:UPeriod>100? 100:UPeriod;
 
   /* Allocate 16kB for the empty space (scratch RAM) */
   if(!(EmptyRAM=GetMemory(0x4000))) { return(0); }
@@ -569,16 +563,13 @@ int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
   {
     if(ROMName[0])
     {
-      sha1 = SHA1Sum(ROMName[0]);
-      for(I=0;sha1 && GameMaster2SlotSpecialSHA1s[I];I++)
-      {
-        if(!strcmp(sha1, GameMaster2SlotSpecialSHA1s[I]))
-        {
-          J=1; // for 2 games, load GM2 in slot B
-          break;
-        }
-      }
-      if (sha1) free(sha1);
+      if(SHA1Sum(ROMName[0],sha1,sizeof(sha1)))
+        for(I=0;GameMaster2SlotSpecialSHA1s[I];I++)
+          if(!strcmp(sha1, GameMaster2SlotSpecialSHA1s[I]))
+          {
+            J=1; // for 2 games, load GM2 in slot B
+            break;
+          }
     }
     if(LoadCart("GMASTER2.ROM",J,MAP_GMASTER2))
     {
@@ -607,10 +598,6 @@ int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
   }
 
   /* Done with initialization */
-  /* Start execution of the code */
-  A=RunZ80(&CPU);
-
-  /* Exiting emulation... */
   return(1);
 }
 
@@ -1820,10 +1807,10 @@ uint8_t SetScreen(void)
   ColTab  = VRAM+((int)(VDP[3]&MSK[J].R3)<<6)+((int)VDP[10]<<14);
   SprTab  = VRAM+((int)(VDP[5]&MSK[J].R5)<<7)+((int)VDP[11]<<15);
   SprGen  = VRAM+((int)VDP[6]<<11);
-  ChrTabM = ((int)(VDP[2]|~MSK[J].M2)<<I)|((1<<I)-1);
-  ChrGenM = ((int)(VDP[4]|~MSK[J].M4)<<11)|0x007FF;
-  ColTabM = ((int)(VDP[3]|~MSK[J].M3)<<6)|0x1C03F;
-  SprTabM = ((int)(VDP[5]|~MSK[J].M5)<<7)|0x1807F;
+  ChrTabM = (int)((unsigned int)(VDP[2]|~MSK[J].M2)<<I)|((1<<I)-1);
+  ChrGenM = (int)((unsigned int)(VDP[4]|~MSK[J].M4)<<11)|0x007FF;
+  ColTabM = (int)((unsigned int)(VDP[3]|~MSK[J].M3)<<6)|0x1C03F;
+  SprTabM = (int)((unsigned int)(VDP[5]|~MSK[J].M5)<<7)|0x1807F;
 
   /* Return new screen mode */
   ScrMode=J;
@@ -1894,16 +1881,16 @@ void VDPOut(uint8_t R,uint8_t V)
              break;
     case  2: J=(ScrMode>6)&&(ScrMode!=MAXSCREEN+1)? 11:10;
              ChrTab  = VRAM+((int)(V&MSK[ScrMode].R2)<<J);
-             ChrTabM = ((int)(V|~MSK[ScrMode].M2)<<J)|((1<<J)-1);
+             ChrTabM = (int)((unsigned int)(V|~MSK[ScrMode].M2)<<J)|((1<<J)-1);
              break;
     case  3: ColTab  = VRAM+((int)(V&MSK[ScrMode].R3)<<6)+((int)VDP[10]<<14);
-             ColTabM = ((int)(V|~MSK[ScrMode].M3)<<6)|0x1C03F;
+             ColTabM = (int)((unsigned int)(V|~MSK[ScrMode].M3)<<6)|0x1C03F;
              break;
     case  4: ChrGen  = VRAM+((int)(V&MSK[ScrMode].R4)<<11);
-             ChrGenM = ((int)(V|~MSK[ScrMode].M4)<<11)|0x007FF;
+             ChrGenM = (int)((unsigned int)(V|~MSK[ScrMode].M4)<<11)|0x007FF;
              break;
     case  5: SprTab  = VRAM+((int)(V&MSK[ScrMode].R5)<<7)+((int)VDP[11]<<15);
-             SprTabM = ((int)(V|~MSK[ScrMode].M5)<<7)|0x1807F;
+             SprTabM = (int)((unsigned int)(V|~MSK[ScrMode].M5)<<7)|0x1807F;
              break;
     case  6: V&=0x3F;SprGen=VRAM+((int)V<<11);break;
     case  7: FGColor=V>>4;BGColor=V&0x0F;break;
@@ -1997,13 +1984,73 @@ uint8_t RTCIn(uint8_t R)
   return(J|0xF0);
 }
 
+/** UpdateInput() ********************************************/
+/** Latch joysticks and mice for the coming frame.          **/
+/*************************************************************/
+void UpdateInput(void)
+{
+  int J;
+
+  /* Check joystick */
+  JoyState=Joystick();
+
+  /* Check mouse in joystick port #1 */
+  if(JOYTYPE(0)>=JOY_MOUSTICK)
+  {
+    /* Get new mouse state */
+    MouState[0]=Mouse(0);
+    /* Merge mouse buttons into joystick buttons */
+    JoyState|=(MouState[0]>>12)&0x0030;
+    /* If mouse-as-joystick... */
+    if(JOYTYPE(0)==JOY_MOUSTICK)
+    {
+      J=MouState[0]&0xFF;
+      JoyState|=J>OldMouseX[0]? 0x0008:J<OldMouseX[0]? 0x0004:0;
+      OldMouseX[0]=J;
+      J=(MouState[0]>>8)&0xFF;
+      JoyState|=J>OldMouseY[0]? 0x0002:J<OldMouseY[0]? 0x0001:0;
+      OldMouseY[0]=J;
+    }
+  }
+
+  /* Check mouse in joystick port #2 */
+  if(JOYTYPE(1)>=JOY_MOUSTICK)
+  {
+    /* Get new mouse state */
+    MouState[1]=Mouse(1);
+    /* Merge mouse buttons into joystick buttons */
+    JoyState|=(MouState[1]>>4)&0x3000;
+    /* If mouse-as-joystick... */
+    if(JOYTYPE(1)==JOY_MOUSTICK)
+    {
+      J=MouState[1]&0xFF;
+      JoyState|=J>OldMouseX[1]? 0x0800:J<OldMouseX[1]? 0x0400:0;
+      OldMouseX[1]=J;
+      J=(MouState[1]>>8)&0xFF;
+      JoyState|=J>OldMouseY[1]? 0x0200:J<OldMouseY[1]? 0x0100:0;
+      OldMouseY[1]=J;
+    }
+  }
+
+  /* If any autofire options selected, run autofire counter */
+  if(OPTION(MSX_AUTOSPACE|MSX_AUTOFIREA|MSX_AUTOFIREB))
+    if((ACount=(ACount+1)&0x07)>3)
+    {
+      /* Autofire spacebar if needed */
+      if(OPTION(MSX_AUTOSPACE)) KBD_RES(' ');
+      /* Autofire FIRE-A if needed */
+      if(OPTION(MSX_AUTOFIREA)) JoyState&=~(JST_FIREA|(JST_FIREA<<8));
+      /* Autofire FIRE-B if needed */
+      if(OPTION(MSX_AUTOFIREB)) JoyState&=~(JST_FIREB|(JST_FIREB<<8));
+    }
+}
+
 /** LoopZ80() ************************************************/
 /** Refresh screen, check keyboard and sprites. Call this   **/
 /** function on each interrupt.                             **/
 /*************************************************************/
 uint16_t LoopZ80(Z80 *R)
 {
-  static int  UCount=0;
   int J;
 
   /* Flip HRefresh bit */
@@ -2026,14 +2073,6 @@ uint16_t LoopZ80(Z80 *R)
 
       /* Reset VRefresh bit */
       VDPStatus[2]&=0xBF;
-
-      /* Refresh display */
-      if(UCount>=100)
-      {
-        UCount-=100;
-        PutImage();
-      }
-      UCount+=UPeriod;
 
       /* Blinking for TEXT80 */
       if(BCount) BCount--;
@@ -2123,7 +2162,7 @@ uint16_t LoopZ80(Z80 *R)
   LoopVDP();
 
   /* Refresh scanline, possibly with the overscan */
-  if((UCount>=100)&&Drawing&&(ScanLine<256))
+  if(Drawing&&(ScanLine<256))
   {
     if(!ModeYJK||(ScrMode<7)||(ScrMode>8))
       (RefreshLine[ScrMode])(ScanLine);
@@ -2167,63 +2206,10 @@ uint16_t LoopZ80(Z80 *R)
 
     /* Apply RAM-based cheats */
     if(CheatsON&&CheatCount) ApplyCheats();
-
-    /* Check joystick */
-    JoyState=Joystick();
-
-    /* Check mouse in joystick port #1 */
-    if(JOYTYPE(0)>=JOY_MOUSTICK)
-    {
-      /* Get new mouse state */
-      MouState[0]=Mouse(0);
-      /* Merge mouse buttons into joystick buttons */
-      JoyState|=(MouState[0]>>12)&0x0030;
-      /* If mouse-as-joystick... */
-      if(JOYTYPE(0)==JOY_MOUSTICK)
-      {
-        J=MouState[0]&0xFF;
-        JoyState|=J>OldMouseX[0]? 0x0008:J<OldMouseX[0]? 0x0004:0;
-        OldMouseX[0]=J;
-        J=(MouState[0]>>8)&0xFF;
-        JoyState|=J>OldMouseY[0]? 0x0002:J<OldMouseY[0]? 0x0001:0;
-        OldMouseY[0]=J;
-      }
-    }
-
-    /* Check mouse in joystick port #2 */
-    if(JOYTYPE(1)>=JOY_MOUSTICK)
-    {
-      /* Get new mouse state */
-      MouState[1]=Mouse(1);
-      /* Merge mouse buttons into joystick buttons */
-      JoyState|=(MouState[1]>>4)&0x3000;
-      /* If mouse-as-joystick... */
-      if(JOYTYPE(1)==JOY_MOUSTICK)
-      {
-        J=MouState[1]&0xFF;
-        JoyState|=J>OldMouseX[1]? 0x0800:J<OldMouseX[1]? 0x0400:0;
-        OldMouseX[1]=J;
-        J=(MouState[1]>>8)&0xFF;
-        JoyState|=J>OldMouseY[1]? 0x0200:J<OldMouseY[1]? 0x0100:0;
-        OldMouseY[1]=J;
-      }
-    }
-
-    /* If any autofire options selected, run autofire counter */
-    if(OPTION(MSX_AUTOSPACE|MSX_AUTOFIREA|MSX_AUTOFIREB))
-      if((ACount=(ACount+1)&0x07)>3)
-      {
-        /* Autofire spacebar if needed */
-        if(OPTION(MSX_AUTOSPACE)) KBD_RES(' ');
-        /* Autofire FIRE-A if needed */
-        if(OPTION(MSX_AUTOFIREA)) JoyState&=~(JST_FIREA|(JST_FIREA<<8));
-        /* Autofire FIRE-B if needed */
-        if(OPTION(MSX_AUTOFIREB)) JoyState&=~(JST_FIREB|(JST_FIREB<<8));
-      }
-
-    /* Exit emulation if requested */
-    if(ExitNow) return(INT_QUIT);
   }
+
+  /* The caller takes the picture and the sound from here */
+  if(ScanLine==ExitLine) return(INT_QUIT);
 
   /* Return whatever interrupt is pending */
   R->IRequest=IRQPending? INT_IRQ:INT_NONE;
@@ -2248,7 +2234,7 @@ int CheckSprites(void)
 
   /* Find valid, displayed sprites */
   for(I=J=0,S=SprTab;(I<32)&&(S[0]!=DH);++I,S+=4)
-    if((S[0]<LS)||(S[0]>LD)) J|=1<<I;
+    if((S[0]<LS)||(S[0]>LD)) J|=1U<<I;
 
   if(Sprites16x16)
   {
@@ -2357,6 +2343,43 @@ char *MakeFileName(const char *Name,const char *Ext)
   return(Result);
 }
 
+/** FindTapeType() *******************************************/
+/** Return the type of the first file on a tape. Its header **/
+/** repeats one byte TAPE_HEADER_LEN times.                 **/
+/*************************************************************/
+static uint8_t FindTapeType(RFILE *F)
+{
+  uint8_t Buf[1024];
+  const uint8_t *P;
+  int64_t Len,J;
+  int Last,Run;
+
+  for(Last=-1,Run=0;;)
+  {
+    /* Look at the data where the stream has it, if it can lend it */
+    P = 0;
+    if((Len=filestream_view(F,0x10000,&P))<0)
+    {
+      Len = rfread(Buf,1,sizeof(Buf),F);
+      P   = Buf;
+    }
+    if(Len<=0) return(NO_TAPE);
+
+    for(J=0;J<Len;++J)
+    {
+      Run  = P[J]==Last? Run+1:1;
+      Last = P[J];
+      if(Run==TAPE_HEADER_LEN)
+        switch(Last)
+        {
+          case ASCII_HEADER:  return(ASCII_TAPE);
+          case BINARY_HEADER: return(BINARY_TAPE);
+          case BASIC_HEADER:  return(BASIC_TAPE);
+        }
+    }
+  }
+}
+
 /** ChangeTape() *********************************************/
 /** Change tape image. ChangeTape(0) closes current image.  **/
 /** Returns 1 on success, 0 on failure.                     **/
@@ -2375,42 +2398,7 @@ uint8_t ChangeTape(const char *FileName)
     CasStream = rfopen(FileName,"r+b");
     CasStream = CasStream? CasStream:rfopen(FileName,"rb");
 
-    if (CasStream)
-    {
-        int tape_len, pos = 0;
-        char *tape_contents;
-
-        rfseek(CasStream,0,SEEK_END);
-        tape_len = rftell(CasStream);
-        filestream_rewind(CasStream);
-
-        tape_contents = (char*)malloc(tape_len);
-        if (rfread(tape_contents, 1, tape_len, CasStream) != tape_len)
-        {
-           free(tape_contents);
-           return 0;
-        }
-        while (pos + TAPE_HEADER_LEN <= tape_len)
-        {
-           if (!memcmp(&tape_contents[pos], ASCII_HEADER, TAPE_HEADER_LEN))
-           {
-              tape_type = ASCII_TAPE;
-              break;
-           }
-           else if (!memcmp(&tape_contents[pos], BINARY_HEADER, TAPE_HEADER_LEN))
-           {
-              tape_type = BINARY_TAPE;
-              break;
-           }
-           else if (!memcmp(&tape_contents[pos], BASIC_HEADER, TAPE_HEADER_LEN))
-           {
-              tape_type = BASIC_TAPE;
-              break;
-           }
-           pos++;
-        }
-        free(tape_contents);
-    }
+    if(CasStream) tape_type = FindTapeType(CasStream);
     RewindTape();
   }
 
@@ -2814,7 +2802,9 @@ uint8_t LoadFNT(const char *FileName)
 /*************************************************************/
 uint8_t *LoadROM(const char *Name,int Size,uint8_t *Buf)
 {
+#if defined( VITA ) || defined(__PS3__)
   char path[512];
+#endif
   RFILE *F;
   uint8_t *P;
   int J;
@@ -2865,6 +2855,7 @@ uint8_t *LoadROM(const char *Name,int Size,uint8_t *Buf)
      {
         if(!Buf)
            FreeMemory(P);
+        P=0;
      }
   }
 
@@ -3000,26 +2991,31 @@ int LoadCart(const char *FileName,int Slot,int Type)
       C2=rfgetc(F);
     }
 
-  /* If we can't find "AB" signature, drop out */
-  if((C1!='A')||(C2!='B'))
+  /* If less than a page or without "AB" signature, drop out */
+  if(!Len||(C1!='A')||(C2!='B'))
   {
     rfclose(F);
     return(0);
   }
 
-  /* Done with the file */
-  rfclose(F);
-
   /* Assign ROMMask for MegaROMs */
   ROMMask[Slot]=!ROM64&&(Len>4)? (Pages-1):0x00;
   /* Allocate space for the ROM */
   ROMData[Slot]=P=GetMemory(Pages<<13);
-  if(!P)
-    return(0);
 
   /* Try loading ROM */
-  if(!LoadROM(FileName,Len<<13,P))
+  if(P)
+  {
+    filestream_rewind(F);
+    if(rfread(P,1,Len<<13,F)!=(Len<<13)) { FreeMemory(P);P=0; }
+  }
+  rfclose(F);
+  if(!P)
+  {
+    ROMData[Slot]=0;
+    ROMMask[Slot]=0;
     return(0);
+  }
 
   /* Mirror ROM if it is smaller than 2^n pages */
   if(Len<Pages)
@@ -3288,6 +3284,7 @@ int LoadMCF(const char *Name)
 /* Marks the V9938 command engine's state, the last part of a  */
 /* state; states saved before it was added end without it      */
 static const uint8_t VDPEngineTag[4] = { 'V','D','P','E' };
+static const uint8_t FDCTag[4]       = { 'F','D','C','1' };
 
 /** SaveState() **********************************************/
 /** Save emulation state to a memory buffer. Returns size   **/
@@ -3298,6 +3295,7 @@ unsigned int SaveState(unsigned char *Buf,unsigned int MaxSize)
   unsigned int State[256],Size;
   int J,I,K;
   uint8_t Loop[6];
+  const opll_patch_t *Patches;
 
   /* No data written yet */
   Size = 0;
@@ -3362,7 +3360,12 @@ unsigned int SaveState(unsigned char *Buf,unsigned int MaxSize)
   SaveDATA(VRAM,VRAMPages*0x4000);
   if (!(Mode&MSX_NO_MEGARAM) && SCCIRAM)
     SaveDATA(SCCIRAM,16*0x2000);
-  SaveSTRUCT(OPLL_NukeYKT);
+  /* Its patches are at a different address in every session */
+  Patches = OPLL_NukeYKT.opll.patchrom;
+  OPLL_NukeYKT.opll.patchrom = 0;
+  if(Size+sizeof(OPLL_NukeYKT)<=MaxSize) memcpy(Buf+Size,&OPLL_NukeYKT,sizeof(OPLL_NukeYKT));
+  OPLL_NukeYKT.opll.patchrom = Patches;
+  SkipSTRUCT(OPLL_NukeYKT);
 
   /* V9938 command engine (the operation in progress), the    */
   /* joystick latch and the LoopZ80() counters, last and      */
@@ -3380,6 +3383,11 @@ unsigned int SaveState(unsigned char *Buf,unsigned int MaxSize)
   Loop[5] = XBGColor;
   SaveARRAY(Loop);
 
+  /* Disk controller, with the transfer in progress */
+  SaveDATA(FDCTag,4);
+  if(!(J=Save1793(&FDC,Buf+Size,MaxSize-Size))) return(0);
+  Size+=J;
+
   /* Return amount of data written */
   return(Size);
 }
@@ -3393,6 +3401,7 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   int State[256],J,I,K;
   unsigned int Size;
   uint8_t Loop[6],HaveLoop;
+  const opll_patch_t *Patches;
 
   /* No data read yet */
   Size = 0;
@@ -3411,7 +3420,16 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   LoadDATA(VRAM,VRAMPages*0x4000);
   if (!(Mode&MSX_NO_MEGARAM) && SCCIRAM)
     LoadDATA(SCCIRAM,16*0x2000);
+
+  /* Keep our own patches, and all writes within their buffers */
+  Patches = OPLL_NukeYKT.opll.patchrom;
   LoadSTRUCT(OPLL_NukeYKT);
+  OPLL_NukeYKT.opll.patchrom = Patches;
+  if((OPLL_NukeYKT.sample_write_index<1)||(OPLL_NukeYKT.sample_write_index>NUM_SAMPLES_PER_FRAME))
+    OPLL_NukeYKT.sample_write_index = 1;
+  if(OPLL_NukeYKT.port_write_index>=MAX_WRITES)
+    OPLL_NukeYKT.port_write_index = 0;
+  OPLL_NukeYKT.ticksPending %= Z80_CYCLES_PER_SAMPLE;
 
   /* V9938 command engine, joystick latch and LoopZ80()        */
   /* counters, if the state has them. Without them the operation in progress, if any, is  */
@@ -3427,6 +3445,11 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
     LoadSTRUCT(JoyState);
     LoadARRAY(Loop);
     HaveLoop = 1;
+
+    /* Disk controller. A state without it leaves the current one */
+    if((Size+4<=MaxSize)&&!memcmp(Buf+Size,FDCTag,4)
+     &&(J=Load1793(&FDC,Buf+Size+4,MaxSize-Size-4)))
+      Size+=4+J;
   }
   else
   {

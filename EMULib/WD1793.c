@@ -12,6 +12,7 @@
 /**     changes to this file.                               **/
 /*************************************************************/
 #include "WD1793.h"
+#include <stddef.h>
 
 #include "libretro.h"
 extern retro_log_printf_t log_cb;
@@ -60,24 +61,71 @@ void Reset1793(WD1793 *D,FDIDisk *Disks,uint8_t Eject)
 /** Save WD1793 state to a given buffer of given maximal    **/
 /** size. Returns number of bytes saved or 0 on failure.    **/
 /*************************************************************/
+#define SIZE_1793 ((unsigned int)offsetof(WD1793,Ptr))
+
 unsigned int Save1793(const WD1793 *D,uint8_t *Buf,unsigned int Size)
 {
-  unsigned int N = (const uint8_t *)&(D->Ptr) - (const uint8_t *)D;
-  if(N>Size) return(0);
-  memcpy(Buf,D,N);
-  return(N);
+  const FDIDisk *Disk = D->Disk[D->Drive];
+  int32_t Off = -1;
+
+  if(SIZE_1793+sizeof(Off)+sizeof(Disk->Header)>Size) return(0);
+  memcpy(Buf,D,SIZE_1793);
+  Buf += SIZE_1793;
+
+  /* Data being transferred: an offset on the disk, or -1 for  */
+  /* the sector header that READ-ADDRESS returns               */
+  memset(Buf+sizeof(Off),0,sizeof(Disk->Header));
+  if(Disk&&Disk->Data&&(D->RDLength||D->WRLength))
+  {
+    if((D->Ptr>=Disk->Header)&&(D->Ptr<Disk->Header+sizeof(Disk->Header)))
+      memcpy(Buf+sizeof(Off),Disk->Header,sizeof(Disk->Header));
+    else
+      Off = (int32_t)(D->Ptr-Disk->Data);
+  }
+  memcpy(Buf,&Off,sizeof(Off));
+  return(SIZE_1793+sizeof(Off)+sizeof(Disk->Header));
 }
 
 /** Load1793() ***********************************************/
 /** Load WD1793 state from a given buffer of given maximal  **/
 /** size. Returns number of bytes loaded or 0 on failure.   **/
+/** A transfer that does not fit the disk now in the drive  **/
+/** ends with lost data.                                    **/
 /*************************************************************/
-unsigned int Load1793(WD1793 *D,uint8_t *Buf,unsigned int Size)
+unsigned int Load1793(WD1793 *D,const uint8_t *Buf,unsigned int Size)
 {
-  unsigned int N = (const uint8_t *)&(D->Ptr) - (const uint8_t *)D;
-  if(N>Size) return(0);
-  memcpy(D,Buf,N);
-  return(N);
+  FDIDisk *Disk;
+  int32_t Off;
+  int Left;
+
+  if(SIZE_1793+sizeof(Off)+sizeof(Disk->Header)>Size) return(0);
+  memcpy(D,Buf,SIZE_1793);
+  Buf += SIZE_1793;
+  memcpy(&Off,Buf,sizeof(Off));
+
+  D->Drive &= S_DRIVE;
+  D->Ptr    = 0;
+  Disk      = D->Disk[D->Drive];
+  Left      = D->RDLength>D->WRLength? D->RDLength:D->WRLength;
+  if((Left>0)&&(D->RDLength>=0)&&(D->WRLength>=0)&&Disk&&Disk->Data)
+  {
+    if(Off>=0)
+    {
+      if((Off<Disk->DataSize)&&(Left<=Disk->DataSize-Off)) D->Ptr=Disk->Data+Off;
+    }
+    else if(!D->WRLength&&(Left<=(int)sizeof(Disk->Header)))
+    {
+      memcpy(Disk->Header,Buf+sizeof(Off),sizeof(Disk->Header));
+      D->Ptr = Disk->Header+sizeof(Disk->Header)-Left;
+    }
+  }
+  if(!D->Ptr&&(D->RDLength||D->WRLength))
+  {
+    D->RDLength = D->WRLength = 0;
+    D->R[0]     = (D->R[0]&~(F_DRQ|F_BUSY))|F_LOSTDATA;
+    D->IRQ      = WD1793_IRQ;
+  }
+  return(SIZE_1793+sizeof(Off)+sizeof(Disk->Header));
 }
 
 /** Read1793() ***********************************************/

@@ -17,10 +17,6 @@ static int FirstLine = 10 + BORDER;/* First scanline in XBuf */
 
 static void  Sprites(uint8_t Y,uint16_t *Line);
 static void  ColorSprites(uint8_t Y,uint8_t *ZBuf);
-static uint16_t *RefreshBorder(uint8_t Y,uint16_t C);
-static void  ClearLine(uint16_t *P,uint16_t C);
-
-extern void PutImage(void);
 
 /** PATTERN8() ***********************************************/
 /** Draw 8 pixels of a pattern K at P, in color FC where a  **/
@@ -63,14 +59,9 @@ static INLINE void Pattern8(uint16_t *P,uint8_t K,uint16_t FC,uint16_t BC)
 #endif
 
 /** ClearLine() **********************************************/
-/** Clear 256 uint16_ts from P with color C.                   **/
+/** Clear 256 pixels from P with color C.                   **/
 /*************************************************************/
-static void ClearLine(uint16_t *P,uint16_t C)
-{
-  int J;
-
-  for(J=0;J<256;J++) P[J]=C;
-}
+#define ClearLine(P,C) FillLine(P,C,256)
 
 /** YJKColor() ***********************************************/
 /** Given a color in YJK format, return the corresponding   **/
@@ -111,15 +102,27 @@ static void InitYJK(void)
   }
 }
 
-/** RefreshBorder() ******************************************/
-/** This function is called from RefreshLine#() to refresh  **/
-/** the screen border. It returns a pointer to the start of **/
-/** scanline Y in XBuf or 0 if scanline is beyond XBuf.     **/
+/** FillLine() ***********************************************/
+/** Fill W pixels at P with color C.                        **/
 /*************************************************************/
-uint16_t *RefreshBorder(uint8_t Y,uint16_t C)
+static void FillLine(uint16_t *P,uint16_t C,int W)
+{
+  int J;
+
+  for(J=0;J<W;++J) P[J]=C;
+}
+
+/** DrawBorder() *********************************************/
+/** Draw the border around scanline Y, and above and below  **/
+/** the picture on its first and last scanlines. Wide is 1  **/
+/** for modes that are 512 pixels wide. Returns a pointer   **/
+/** to the start of scanline Y in the frame, or 0 if it is  **/
+/** not on the frame.                                       **/
+/*************************************************************/
+static uint16_t *DrawBorder(uint8_t Y,uint16_t C,int Wide)
 {
   uint16_t *P;
-  int H,L,A;
+  int H,L,W,A;
 
   /* First line number in the buffer */
   if(!Y) FirstLine=(ScanLines212?0:10)+BORDER+VAdjust;
@@ -130,93 +133,70 @@ uint16_t *RefreshBorder(uint8_t Y,uint16_t C)
   /* Set up the transparent color */
   XPal[0]=(!BGColor||SolidColor0)? XPal0:XPal[BGColor];
 
-  /* Start of the buffer */
-  P=(uint16_t *)XBuf;
+  if(!Y) BeginFrame(Wide);
+  W = WIDTH<<Wide;
+  if(!FrameHasLine(FirstLine+Y,W)) return(0);
+
+  H = ScanLines212? 212:192;
 
   if(HiResMode)
   {
+    /* Paint top of the screen */
     if(!Y)
-      /* Paint top of the screen */
-      for(L=FirstLine;L>0;L--)
-      {
-        for(A=((WIDTH*L)<<1)-1,H=WIDTH;H>0;H--,A--)
+      for(L=0,P=FrameBuf;L<FirstLine;++L,P+=2*FramePitch)
+        if(InterlacedMode)
         {
-          if (InterlacedMode)
-          {
-            if (OddPage)
-            { // even lines are black
-              P[A]=0;
-              P[A-WIDTH]=C;
-            }
-            else
-            { // odd lines are black
-              P[A]=C;
-              P[A-WIDTH]=0;
-            }
-          }
-          else // progressive: only touch this frame's lines
-          {
-            if (OddPage)
-              P[A-WIDTH]=C;
-            else
-              P[A]=C;
-          }
+          /* The lines of the other field are black */
+          FillLine(P,OddPage? C:0,W);
+          FillLine(P+FramePitch,OddPage? 0:C,W);
         }
+        else
+          /* progressive: only touch this frame's lines */
+          FillLine(OddPage? P:P+FramePitch,C,W);
+
+    /* Start of the line, erasing the previous frame's one */
+    P = FrameBuf+2*(FirstLine+Y)*FramePitch;
+    if(InterlacedMode) FillLine(OddPage? P+FramePitch:P,0,W);
+    if(!OddPage) P+=FramePitch;
+
+    /* Paint bottom of the screen */
+    if(Y==H-1)
+      for(L=1;(L<=MAX_HEIGHT-Y)&&(2*(FirstLine+Y)+2*L<FRAME_ROWS-1);++L)
+      {
+        if(InterlacedMode) FillLine(P+(2*L-1)*FramePitch,0,W);
+        FillLine(P+2*L*FramePitch,C,W);
       }
-
-    /* Start of the line */
-    P+=(WIDTH*(FirstLine+Y))<<1;
-
-    if (OddPage)
-    {
-      if (InterlacedMode)
-        // erase previous frame's line
-        for(A=(WIDTH<<1)-1,H=WIDTH;H>0;H--,A--) P[A]=0;
-    }
-    else
-    {
-      if (InterlacedMode)
-        // erase previous frame's line
-        for(H=WIDTH-1;H>=0;H--) P[H]=0;
-      P+=WIDTH; // interlace offset
-    }
   }
-  else // standard mode
+  else
   {
     /* Paint top of the screen */
-    if(!Y) for(H=WIDTH*FirstLine-1;H>=0;H--) P[H]=C;
+    if(!Y) for(L=0;L<FirstLine;++L) FillLine(FrameBuf+L*FramePitch,C,W);
 
     /* Start of the line */
-    P+=WIDTH*(FirstLine+Y);
+    P = FrameBuf+(FirstLine+Y)*FramePitch;
+
+    /* Paint bottom of the screen */
+    if(Y==H-1)
+      for(L=FirstLine+Y+1;L<HEIGHT;++L) FillLine(FrameBuf+L*FramePitch,C,W);
+    FrameRows   = Y==H-1? HEIGHT:FirstLine+Y+1;
+    FrameBorder = C;
   }
 
   /* Paint left/right borders */
-  for(H=(WIDTH-256)/2+HAdjust;H>0;H--) P[H-1]=C;
-  for(H=(WIDTH-256)/2-HAdjust;H>0;H--) P[WIDTH-H]=C;
+  A = (BORDER+HAdjust)<<Wide;
+  FillLine(P,C,A);
+  FillLine(P+A+(256<<Wide),C,W-A-(256<<Wide));
 
-  /* Paint bottom of the screen */
-  H=ScanLines212? 212:192;
-
-  if(HiResMode)
-  {
-    if(Y==H-1)
-      for(L=MAX_HEIGHT-Y;L>0;L--)
-      {
-        for(A=((WIDTH*L)<<1)-1,H=WIDTH;H>0;H--,A--)
-        {
-          if (InterlacedMode)
-            // erase previous frame's line
-            P[A]=0;
-          P[A+WIDTH]=C;
-        }
-      }
-  }
-  else // standard mode
-    if(Y==H-1) for(H=WIDTH*(HEIGHT-H-FirstLine+1)-1;H>=WIDTH;H--) P[H]=C;
-
-  /* Return pointer to the scanline in XBuf */
-  return(P+(WIDTH-256)/2+HAdjust);
+  /* Return pointer to the scanline in the frame */
+  return(P+A);
 }
+
+/** RefreshBorder() ******************************************/
+/** This function is called from RefreshLine#() to refresh  **/
+/** the screen border. It returns a pointer to the start of **/
+/** scanline Y in the frame or 0 if it is not on the frame. **/
+/*************************************************************/
+#define RefreshBorder(Y,C) DrawBorder(Y,C,0)
 
 /** SPRITES8() ***********************************************/
 /** Nonzero if any of 8 pixels at R, which is at a multiple **/

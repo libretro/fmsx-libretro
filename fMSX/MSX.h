@@ -252,7 +252,6 @@ extern uint8_t tape_type;
 extern int  Mode;                     /* ORed MSX_* bits     */
 extern int  RAMPages,VRAMPages;    /* Number of (V)RAM pages */
 extern int  VRAMPageMask;                  /* VRAM page mask */
-extern uint8_t UPeriod;                  /* % of frames to draw */
 /*************************************************************/
 
 /** Screen Mode Handlers [number of screens + 1] *************/
@@ -273,7 +272,7 @@ extern uint8_t ScrMode;               /* Current screen mode */
 extern int  ScanLine;                 /* Current scanline    */
 extern uint8_t *FontBuf;              /* Optional fixed font */
 
-extern uint8_t ExitNow;               /* 1: Exit emulator    */
+extern int ExitLine;                  /* LoopZ80() quits here*/
 
 extern uint8_t PSLReg;                /* Primary slot reg.   */
 extern uint8_t SSLReg[4];             /* Secondary slot reg. */
@@ -406,6 +405,12 @@ void ResetCheats(void);
 /*************************************************************/
 int Cheats(int Switch);
 
+/** UpdateInput() ********************************************/
+/** Latch joysticks and mice for the coming frame. Call it  **/
+/** before RunZ80().                                        **/
+/*************************************************************/
+void UpdateInput(void);
+
 /** SaveState() **********************************************/
 /** Save emulation state to a memory buffer. Returns size   **/
 /** on success, 0 on failure.                               **/
@@ -430,14 +435,10 @@ unsigned int Joystick(void);
 /************************************ TO BE WRITTEN BY USER **/
 unsigned int Mouse(uint8_t N);
 
-/** DiskPresent()/DiskRead()/DiskWrite() *********************/
-/*** These three functions are called to check for floppy   **/
-/*** disk presence in the "drive", and to read/write given  **/
-/*** sector to the disk.                                    **/
-/************************************ TO BE WRITTEN BY USER **/
+/** DiskPresent() ********************************************/
+/** Return 1 if disk drive with a given ID is present.      **/
+/*************************************************************/
 uint8_t DiskPresent(uint8_t ID);
-uint8_t DiskRead(uint8_t ID,uint8_t *Buf,int N);
-uint8_t DiskWrite(uint8_t ID,const uint8_t *Buf,int N);
 
 /** PlayAllSound() *******************************************/
 /** Render and play given number of microseconds of sound.  **/
@@ -448,8 +449,6 @@ void PlayAllSound(int uSec);
 /** Set color N (0..15) to (R,G,B).                         **/
 /************************************ TO BE WRITTEN BY USER **/
 void SetColor(uint8_t N,uint8_t R,uint8_t G,uint8_t B);
-
-void PutImage(void);
 
 /** RefreshLine#() *******************************************/
 /** Refresh line Y (0..191/211), on an appropriate SCREEN#, **/

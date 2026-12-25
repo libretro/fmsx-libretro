@@ -92,7 +92,7 @@ typedef struct
   int  RDLength;    /* Data left to read */
   int  Rsrvd2;      /* Reserved, do not touch */
 
-  /*--- Save1793() will save state above this line ----*/
+  /*--- Save1793() saves the state above this line as is */
 
   uint8_t *Ptr;        /* Pointer to data */
   FDIDisk *Disk[NUM_FDI_DRIVES]; /* Disk images */
@@ -128,7 +128,7 @@ unsigned int Save1793(const WD1793 *D,uint8_t *Buf,unsigned int Size);
 /** Load WD1793 state from a given buffer of given maximal  **/
 /** size. Returns number of bytes loaded or 0 on failure.   **/
 /*************************************************************/
-unsigned int Load1793(WD1793 *D,uint8_t *Buf,unsigned int Size);
+unsigned int Load1793(WD1793 *D,const uint8_t *Buf,unsigned int Size);
 
 #ifdef __cplusplus
 }

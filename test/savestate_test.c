@@ -1,4 +1,4 @@
-/* Savestate regression test.
+/* Savestate and frame output regression test.
  *
  * Boots a small Z80 program, generated below, in place of the system ROM. It
  * keeps one V9938 command running at all times, counts VBlank flags and sums
@@ -11,27 +11,40 @@
 #include <stdarg.h>
 #include <string.h>
 #include <libretro.h>
+#include "MSX.h"
 
 #define STATE_TAIL_TAG "VDPE"
 #define FRAMES 24
 
-extern unsigned char VDP[64], VDPStatus[16];
-extern unsigned int SaveState(unsigned char *Buf, unsigned int MaxSize);
+extern WD1793 FDC;
+extern YM2413_NukeYKT OPLL_NukeYKT;
+extern void VDPOut(uint8_t R, uint8_t V);
+
+#define LENT_PITCH 1200
+#define LENT_ROWS  300
+
+enum
+{
+   KIND_COMMAND = 0,
+   KIND_TEXT,  /* 80 column text with blinking, where commands do nothing */
+   KIND_DISK   /* reads sectors from the disk instead */
+};
 
 typedef struct
 {
    const char *name;
    unsigned char op;
    unsigned char cpu; /* 1: CPU writes R#44, 2: CPU reads S#7 */
-   unsigned char text; /* 80 column text with blinking, where commands do nothing */
+   unsigned char kind;
 } command_t;
 
 static const command_t commands[] =
 {
-   { "SRCH", 0x60, 0, 0 }, { "LINE", 0x70, 0, 0 }, { "LMMV", 0x80, 0, 0 },
-   { "LMMM", 0x90, 0, 0 }, { "LMCM", 0xA0, 2, 0 }, { "LMMC", 0xB0, 1, 0 },
-   { "HMMV", 0xC0, 0, 0 }, { "HMMM", 0xD0, 0, 0 }, { "YMMM", 0xE0, 0, 0 },
-   { "HMMC", 0xF0, 1, 0 }, { "text", 0xC0, 0, 1 }
+   { "SRCH", 0x60, 0, KIND_COMMAND }, { "LINE", 0x70, 0, KIND_COMMAND }, { "LMMV", 0x80, 0, KIND_COMMAND },
+   { "LMMM", 0x90, 0, KIND_COMMAND }, { "LMCM", 0xA0, 2, KIND_COMMAND }, { "LMMC", 0xB0, 1, KIND_COMMAND },
+   { "HMMV", 0xC0, 0, KIND_COMMAND }, { "HMMM", 0xD0, 0, KIND_COMMAND }, { "YMMM", 0xE0, 0, KIND_COMMAND },
+   { "HMMC", 0xF0, 1, KIND_COMMAND }, { "text", 0xC0, 0, KIND_TEXT },
+   { "disk", 0x90, 0, KIND_DISK }
 };
 #define COMMANDS (sizeof(commands) / sizeof(commands[0]))
 
@@ -40,6 +53,10 @@ static unsigned pc;
 static unsigned pad;
 static unsigned long hash;
 static unsigned frames;
+static int lend;
+static int option_changed;
+static const char *ram_pages, *ym2413_core, *hires;
+static unsigned char lent[LENT_PITCH * LENT_ROWS];
 static int failures;
 
 static void emit(int n, ...)
@@ -97,7 +114,7 @@ static int build_rom(const command_t *c)
    unsigned start, wait;
 
    memset(rom, 0, sizeof(rom));
-   memcpy(rom + 0x200, c->text ? text : init, sizeof(init));
+   memcpy(rom + 0x200, c->kind == KIND_TEXT ? text : init, sizeof(init));
    memcpy(rom + 0x300, args, sizeof(args));
    rom[0x300 + sizeof(args)]     = c->op;
    rom[0x300 + sizeof(args) + 1] = 0xAE;
@@ -119,6 +136,23 @@ static int build_rom(const command_t *c)
    emit_vdp(12);
    emit(4, 0x7A, 0xAB, 0xF6, 0x08);                 /* A = (D^E)|8   */
    emit_vdp(44);
+   if (c->kind == KIND_DISK)
+   {
+      emit(3, 0xAF, 0xD3, 0xD1);                    /* track 0       */
+      emit(4, 0x3E, 0x01, 0xD3, 0xD2);              /* sector 1      */
+      emit(4, 0x3E, c->op, 0xD3, 0xD0);             /* read them all */
+      wait = pc;
+      emit_status(0);
+      emit(4, 0x07, 0x30, 0x01, 0x14);              /* D += VBlank   */
+      emit(4, 0xDB, 0xD3, 0x83, 0x5F);              /* E += data     */
+      emit(3, 0xAA, 0xD3, 0x98);                    /* E^D to VRAM   */
+      emit(3, 0xDB, 0xD0, 0x0F);                    /* busy to carry */
+      emit(3, 0xDA, wait & 0xFF, wait >> 8);
+      emit(3, 0xC3, start & 0xFF, start >> 8);
+      return pc <= 0xE0
+          && write_file("MSX2.ROM", rom, 0x8000)
+          && write_file("MSX2EXT.ROM", rom + 0x4000, 0x4000);
+   }
    emit(3, 0x21, 0x00, 0x03);                       /* LD HL,args    */
    emit(5, 0x01, 0x99, (int)sizeof(args) + 2, 0xED, 0xB3);
    wait = pc;
@@ -161,19 +195,54 @@ static bool environment(unsigned cmd, void *data)
    if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE)
    {
       struct retro_variable *var = (struct retro_variable*)data;
-      var->value = strcmp(var->key, "fmsx_mode") ? NULL : "MSX2";
+      var->value = NULL;
+      if (!strcmp(var->key, "fmsx_mode"))
+         var->value = "MSX2";
+      else if (!strcmp(var->key, "fmsx_phantom_disk"))
+         var->value = "Yes";
+      else if (!strcmp(var->key, "fmsx_ram_pages"))
+         var->value = ram_pages;
+      else if (!strcmp(var->key, "fmsx_ym2413_core"))
+         var->value = ym2413_core;
+      else if (!strcmp(var->key, "fmsx_hires"))
+         var->value = hires;
       return var->value != NULL;
+   }
+   if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE)
+   {
+      *(bool*)data   = option_changed != 0;
+      option_changed = 0;
+      return true;
+   }
+   if (cmd == RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER && lend)
+   {
+      struct retro_framebuffer *fb = (struct retro_framebuffer*)data;
+      memset(lent, 0xA5, sizeof(lent));
+      fb->data   = lent;
+      fb->pitch  = LENT_PITCH;
+      fb->format = RETRO_PIXEL_FORMAT_RGB565;
+      return true;
    }
    return cmd == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT;
 }
 
 static void video(const void *data, unsigned w, unsigned h, size_t pitch)
 {
-   unsigned y;
-   /* The first picture after a load was drawn before it */
-   if (frames++)
-      for (y = 0; y < h; y++)
-         mix((const char*)data + y * pitch, w * 2);
+   unsigned y, x;
+
+   frames++;
+   for (y = 0; y < h; y++)
+      mix((const char*)data + y * pitch, w * 2);
+   if (data != lent)
+      return;
+   for (y = 0; y < LENT_ROWS; y++)
+      for (x = y < h ? w * 2 : 0; x < LENT_PITCH; x++)
+         if (lent[y * LENT_PITCH + x] != 0xA5)
+         {
+            printf("FAIL drawn outside of the lent buffer, row %u byte %u\n", y, x);
+            failures++;
+            return;
+         }
 }
 
 static size_t audio_batch(const int16_t *data, size_t n) { return n; }
@@ -206,9 +275,13 @@ static void seed_vram(void)
 /* Everything the next frames show and leave in VRAM */
 static unsigned long play(void)
 {
+   /* A frame looks the same in our buffer and in a lent one */
+   lend   = !lend;
    frames = 0;
    hash   = 2166136261UL;
    run(FRAMES, 0);
+   if (frames != FRAMES)
+      hash = 0;
    mix(retro_get_memory_data(RETRO_MEMORY_VIDEO_RAM),
          retro_get_memory_size(RETRO_MEMORY_VIDEO_RAM));
    return hash;
@@ -243,7 +316,7 @@ static void test(const command_t *c, unsigned char *state, size_t size)
    for (point = 0; point < 8; point++)
    {
       run(1, 0);
-      busy += VDPStatus[2] & 1;
+      busy += c->kind == KIND_DISK ? FDC.R[0] & F_BUSY : VDPStatus[2] & 1;
       memset(state, 0, size);
       check(c, "save", retro_serialize(state, size));
       used     = SaveState(state, (unsigned)size);
@@ -282,16 +355,109 @@ static void test(const command_t *c, unsigned char *state, size_t size)
          check(c, "no command engine state", 0);
       retro_serialize(state, size);
    }
-   check(c, "no command was running at any save", busy || c->text);
+   check(c, "no command was running at any save", busy || c->kind == KIND_TEXT);
 
    /* A reset stops the command: the program has not started another yet */
    retro_reset();
    run(1, 0);
    for (i = 32; i < 47 && !VDP[i]; i++);
    check(c, "command runs on after a reset",
-         i == 47 && !(VDPStatus[2] & 0x81));
+         i == 47 && !(VDPStatus[2] & 0x81) && !(FDC.R[0] & F_BUSY));
    retro_unload_game();
    printf("%s: %u of 8 saves with the command running\n", c->name, busy);
+}
+
+static unsigned char read_joystick(void)
+{
+   OutZ80(0xA0, 14);
+   return InZ80(0xA2);
+}
+
+/* Options that decide how the machine is built change with the next content */
+static void test_options(unsigned char *state, size_t size)
+{
+   static const command_t c = { "options", 0xC0, 0, KIND_COMMAND };
+   size_t ram;
+   unsigned char released;
+
+   if (!build_rom(&c) || !retro_load_game(NULL))
+   {
+      check(&c, "setup", 0);
+      return;
+   }
+   retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+   run(2, 0);
+   ram            = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+   ram_pages      = "4MB";
+   option_changed = 1;
+   run(2, 0);
+   released = read_joystick();
+   run(2, 1 << RETRO_DEVICE_ID_JOYPAD_UP);
+   check(&c, "joystick is gone", read_joystick() != released);
+   check(&c, "RAM size changed without the RAM",
+         retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) == ram);
+   if (retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) == ram)
+      check(&c, "save", retro_serialize(state, size));
+   ram_pages = NULL;
+   retro_unload_game();
+}
+
+/* A state is for any session: it holds no addresses of this one */
+static void test_opll(unsigned char *state, size_t size)
+{
+   static const command_t c = { "OPLL", 0xC0, 0, KIND_COMMAND };
+   const void *patches;
+   unsigned used, i;
+
+   ym2413_core = "NukeYKT";
+   if (!build_rom(&c) || !retro_load_game(NULL))
+   {
+      check(&c, "setup", 0);
+      return;
+   }
+   run(4, 0);
+   memset(state, 0, size);
+   used    = SaveState(state, (unsigned)size);
+   patches = OPLL_NukeYKT.opll.patchrom;
+   for (i = 0; i + sizeof(patches) <= used; i++)
+      if (!memcmp(state + i, &patches, sizeof(patches)))
+         break;
+   check(&c, "address in the state", i + sizeof(patches) > used);
+   check(&c, "load", retro_unserialize(state, size));
+   check(&c, "patches lost", OPLL_NukeYKT.opll.patchrom == patches);
+   if (OPLL_NukeYKT.opll.patchrom == patches)
+      run(4, 0);
+   ym2413_core = NULL;
+   retro_unload_game();
+}
+
+/* The largest picture: 512 pixels wide, interlaced, moved down */
+static void test_hires(void)
+{
+   static const command_t c = { "hires", 0xC0, 0, KIND_COMMAND };
+   static const char *const modes[] = { "Interlaced", "Progressive" };
+   unsigned i;
+
+   for (i = 0; i < 2; i++)
+   {
+      hires = modes[i];
+      if (!build_rom(&c) || !retro_load_game(NULL))
+      {
+         check(&c, "setup", 0);
+         return;
+      }
+      run(6, 0);
+      VDPOut(0, 0x0A);
+      VDPOut(18, 0x80);
+      frames = 0;
+      VDPOut(9, 0x88);
+      run(1, 0);
+      VDPOut(9, 0x08);
+      run(1, 0);
+      check(&c, "not a frame per run", frames == 2);
+      retro_unload_game();
+   }
+   hires = NULL;
 }
 
 int main(void)
@@ -314,6 +480,9 @@ int main(void)
       return 1;
    for (i = 0; i < COMMANDS; i++)
       test(&commands[i], state, size);
+   test_options(state, size);
+   test_opll(state, size);
+   test_hires();
    free(state);
    retro_deinit();
    remove("MSX2.ROM");

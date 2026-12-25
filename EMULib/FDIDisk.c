@@ -134,8 +134,7 @@ uint8_t *NewFDI(FDIDisk *D,int Sides,int Tracks,int Sectors,int SecSize)
   /* Allocate memory */
   K = Sides*Tracks*Sectors*SecSize+sizeof(FDIDiskLabel);
   I = Sides*Tracks*(Sectors+1)*7+14;
-  if(!(P=(uint8_t *)malloc(I+K))) return(0);
-  memset(P,0x00,I+K);
+  if(!(P=(uint8_t *)calloc(I+K,1))) return(0);
 
   /* Eject previous disk image */
   EjectFDI(D);
@@ -283,6 +282,7 @@ int LoadFDI(FDIDisk *D,const char *FileName,int Format)
       /* Read disk dimensions */
       D->Sides   = FDI_SIDES(P);
       D->Tracks  = FDI_TRACKS(P);
+      D->DataSize = J;
       D->Sectors = 0;
       D->SecSize = 0;
       /* Check number of sectors and sector size */
@@ -586,6 +586,7 @@ int LoadFDI(FDIDisk *D,const char *FileName,int Format)
 
     default:
       /* Format not recognized */
+      rfclose(F);
       return(0);
   }
 
@@ -981,6 +982,9 @@ uint8_t *SeekFDI(FDIDisk *D,int Side,int Track,int SideID,int TrackID,int Sector
 
   /* Have to have disk mounted */
   if(!D||!D->Data) return(0);
+
+  /* The track directory ends with the last track */
+  if((Track<0)||(Track>=D->Tracks)||(D->Sides<=0)) return(0);
 
   /* May need to search for deleted sectors */
   Deleted = (SectorID>=0) && (SectorID&SEEK_DELETED)? 0x80:0x00;
