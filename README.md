@@ -47,7 +47,11 @@ by default Save State button is F2 and Load State is F4.
 RetroArch will save state (compressed) to `<Game>.state` in the configured `savestate_directory`.
 
 For the state to be properly restored after a restart, this core must be started with **exactly** the same settings 
-(MSX type, RAM size, etc.) & loaded files (ROMs, DSKs, CMOS, SRAM, etc).
+(MSX type, RAM size, etc.) & loaded files (ROMs, DSKs, etc).
+
+A state includes the battery-backed SRAM of cartridges, which is saved to its `.sav` file from there on.
+It also includes the clock. The clock starts at the time of the host when content is loaded, and runs on emulated time:
+it stops during pause and goes along with fast-forward.
 
 
 ## Tape (cassette) software
@@ -571,14 +575,12 @@ Some changes are applied to the fMSX core in order to make fmsx-libretro portabl
 * removed various pieces of code intended for other platforms (fMSX is part of a suite of emulators)
 * removed `SndDriver`; implemented another way in `libretro.c`
 * reimplemented state loading/saving
-    * note: Save1793() is never invoked! The WD1793 FDC is supposed to be 'at rest' when saving state.
-      This means: don't save state during disk writes. All other hard- & software state is fully captured.
-      fMSX has the same behaviour.
+    * the state includes the disk controller, sound channels, cartridge SRAM and the clock; the contents of disks are not a part of it.
 * switched MSB first/LSB first
 * due to the fact that fmsx-libretro renders audio&video per frame:
     * delay invocation of `SyncSCC()`/`Sync2413()` to fix a sound interference bug
     * drop invocation of `PlayAllSound()`
-    * `MSX.c` `LoopZ80()`: move `if(ExitNow) return(INT_QUIT)` downwards to support `autospace` option.
+    * `MSX.c` `LoopZ80()` returns at `ExitLine`, where the picture is complete; `UpdateInput()` latches the input for the next one.
 
 ### non-ported/dropped fMSX features
 Mostly because RetroArch supports this out of the box, or because it falls out of scope.

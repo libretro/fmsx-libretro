@@ -29,6 +29,6 @@ check: $(TARGET)
 	./$(TARGET)
 
 clean:
-	rm -f $(TARGET) MSX2.ROM MSX2EXT.ROM test.rom test.cas
+	rm -f $(TARGET) MSX2.ROM MSX2EXT.ROM MSX.ROM test.rom test.sav test.cas test.m3u a.dsk b.dsk
 
 .PHONY: all check clean

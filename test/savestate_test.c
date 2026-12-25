@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <time.h>
 #include <libretro.h>
 #include "MSX.h"
 
@@ -19,7 +20,8 @@
 extern WD1793 FDC;
 extern YM2413_NukeYKT OPLL_NukeYKT;
 extern SCC SCChip;
-extern uint8_t *ROMData[];
+extern uint8_t *ROMData[], *SRAMData[], *SCCIRAM, *RAM[], *VRAM;
+extern uint8_t ROMType[], SaveSRAM[], RTC[4][13];
 extern void VDPOut(uint8_t R, uint8_t V);
 
 #define LENT_PITCH 1200
@@ -60,6 +62,9 @@ static unsigned frames;
 static int lend;
 static int option_changed;
 static const char *ram_pages, *ym2413_core, *hires, *video_mode;
+static const char *mapper_type, *vram_pages, *msx_mode = "MSX2";
+static struct retro_disk_control_callback disk_control;
+extern char *autotype;
 static struct retro_system_av_info av_info;
 static unsigned av_info_calls, samples;
 static int peak;
@@ -207,7 +212,7 @@ static bool environment(unsigned cmd, void *data)
       struct retro_variable *var = (struct retro_variable*)data;
       var->value = NULL;
       if (!strcmp(var->key, "fmsx_mode"))
-         var->value = "MSX2";
+         var->value = msx_mode;
       else if (!strcmp(var->key, "fmsx_phantom_disk"))
          var->value = "Yes";
       else if (!strcmp(var->key, "fmsx_ram_pages"))
@@ -218,7 +223,16 @@ static bool environment(unsigned cmd, void *data)
          var->value = hires;
       else if (!strcmp(var->key, "fmsx_video_mode"))
          var->value = video_mode;
+      else if (!strcmp(var->key, "fmsx_mapper_type_mode"))
+         var->value = mapper_type;
+      else if (!strcmp(var->key, "fmsx_vram_pages"))
+         var->value = vram_pages;
       return var->value != NULL;
+   }
+   if (cmd == RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE)
+   {
+      disk_control = *(const struct retro_disk_control_callback*)data;
+      return true;
    }
    if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO)
    {
@@ -533,6 +547,305 @@ static void test_content(void)
    remove("test.cas");
 }
 
+/* Put a primary slot in all pages */
+static void select_slot(int slot)
+{
+   OutZ80(0xAB, 0x82); /* slots and keyboard rows are outputs */
+   OutZ80(0xA8, (unsigned char)(slot * 0x55));
+}
+
+/* Load a cartridge of 32 pages, numbered in their second byte */
+static int load_cart(const command_t *c, const char *mapper, const char *model)
+{
+   static unsigned char cart[0x40000];
+   struct retro_game_info info;
+   int i;
+
+   memset(&info, 0, sizeof(info));
+   for (i = 0; i < 32; i++)
+      cart[i * 0x2000 + 0x100] = (unsigned char)i;
+   cart[0]     = 'A';
+   cart[1]     = 'B';
+   info.path   = "test.rom";
+   mapper_type = mapper;
+   msx_mode    = model;
+   remove("test.sav");
+   i = build_rom(c) && write_file("MSX.ROM", rom, 0x8000)
+         && write_file("test.rom", cart, sizeof(cart)) && retro_load_game(&info);
+   mapper_type = NULL;
+   msx_mode    = "MSX2";
+   check(c, "setup", i);
+   return i;
+}
+
+/* Battery backed memory and the pages it is on are a part of the state */
+static void test_sram(unsigned char *state, size_t size)
+{
+   static const struct
+   {
+      command_t c;
+      const char *mapper;
+      unsigned select, value, other, address;
+   } types[] =
+   {
+      { { "SRAM, 8kB pages",  0xC0, 0, KIND_COMMAND }, "ASCII 8kB",   0x7000, 0x20, 0x05, 0x8123 },
+      { { "SRAM, 16kB pages", 0xC0, 0, KIND_COMMAND }, "ASCII 16kB",  0x7000, 0x20, 0x05, 0x8123 },
+      { { "SRAM, two halves", 0xC0, 0, KIND_COMMAND }, "GameMaster2", 0xA000, 0x30, 0x05, 0xB123 },
+      /* unlocked by 4Dh, 69h at 5FFEh */
+      { { "SRAM, locked",     0xC0, 0, KIND_COMMAND }, "FMPAC",       0x5FFE, 0x4D, 0x00, 0x4123 }
+   };
+   unsigned i, reads, used, at;
+
+   for (i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+   {
+      const command_t *c = &types[i].c;
+
+      if (!load_cart(c, types[i].mapper, "MSX2"))
+         continue;
+      run(2, 0);
+      select_slot(1);
+      WrZ80(0x5FFF, 0x69);
+      WrZ80((uint16_t)types[i].select, (uint8_t)types[i].value);
+      WrZ80((uint16_t)types[i].address, 0x5A);
+      check(c, "no SRAM to test with", RdZ80((uint16_t)types[i].address) == 0x5A);
+      check(c, "save", retro_serialize(state, size));
+
+      /* Later: other contents, another page */
+      WrZ80((uint16_t)types[i].address, 0x77);
+      WrZ80((uint16_t)types[i].select, (uint8_t)types[i].other);
+      check(c, "page did not change", RdZ80((uint16_t)types[i].address) != 0x77);
+      SaveSRAM[0] = 0;
+
+      check(c, "load", retro_unserialize(state, size));
+      reads = RdZ80((uint16_t)types[i].address);
+      check(c, "SRAM is not back", reads == 0x5A);
+      check(c, "SRAM will not be saved", SaveSRAM[0]);
+      WrZ80((uint16_t)types[i].address, 0x33);
+      check(c, "SRAM is read-only", RdZ80((uint16_t)types[i].address) == 0x33);
+
+      /* A state from before it had cartridge pages */
+      used = SaveState(state, (unsigned)size);
+      for (at = 0; at < used && memcmp(state + at, "CRT1", 4); at++);
+      check(c, "no cartridge state", at < used);
+      if (at < used)
+         memset(state + at, 0, used - at);
+      WrZ80((uint16_t)types[i].select, (uint8_t)types[i].other);
+      retro_unserialize(state, size);
+      WrZ80((uint16_t)types[i].address, 0x44);
+      check(c, "SRAM is lost with an old state", RdZ80((uint16_t)types[i].address) == 0x44);
+      retro_unload_game();
+   }
+   remove("test.rom");
+   remove("test.sav");
+}
+
+/* RAM banks of a sound cartridge without ROM */
+static void test_banks(unsigned char *state, size_t size)
+{
+   static const command_t c = { "SCC-I", 0xC0, 0, KIND_COMMAND };
+
+   if (!build_rom(&c) || !retro_load_game(NULL))
+   {
+      check(&c, "setup", 0);
+      return;
+   }
+   run(2, 0);
+   select_slot(1);
+   SCCIRAM[3 * 0x2000 + 5] = 0x33;
+   SCCIRAM[6 * 0x2000 + 5] = 0x66;
+   WrZ80(0x5000, 3);
+   check(&c, "no bank to test with", RdZ80(0x4005) == 0x33);
+   retro_serialize(state, size);
+   WrZ80(0x5000, 6);
+   check(&c, "bank did not change", RdZ80(0x4005) == 0x66);
+   retro_unserialize(state, size);
+   check(&c, "bank is not back", RdZ80(0x4005) == 0x33);
+   WrZ80(0x5000, 6);
+   check(&c, "bank is stuck", RdZ80(0x4005) == 0x66);
+   retro_unload_game();
+}
+
+/* Read the clock as the BIOS does. Returns seconds since midnight. */
+static long read_clock(char *date)
+{
+   static const long tens[] = { 1, 10, 60, 600, 3600, 36000L };
+   long now = 0;
+   int i;
+
+   OutZ80(0xB4, 13);
+   OutZ80(0xB5, 0x08);
+   for (i = 0; i < 13; i++)
+   {
+      int digit;
+      OutZ80(0xB4, (unsigned char)i);
+      digit = InZ80(0xB5) & 0x0F;
+      if (i < 6)
+         now += digit * tens[i];
+      else if (date)
+         date[i - 6] = (char)('0' + digit);
+   }
+   if (date)
+      date[7] = '\0';
+   return now;
+}
+
+/* The clock runs on emulated time and is a part of the state */
+static void test_clock(unsigned char *state, size_t size)
+{
+   static const command_t c = { "clock", 0xC0, 0, KIND_COMMAND };
+   char date[8], host[8];
+   time_t now;
+   struct tm *tm;
+   long start, later;
+
+   if (!build_rom(&c) || !retro_load_game(NULL))
+   {
+      check(&c, "setup", 0);
+      return;
+   }
+   run(2, 0); /* the first run does not start a frame */
+   now = time(NULL);
+   tm  = localtime(&now);
+   start = read_clock(date);
+   sprintf(host, "%d%d%d%d%d%d%d", tm->tm_wday, tm->tm_mday % 10, tm->tm_mday / 10,
+         (tm->tm_mon + 1) % 10, (tm->tm_mon + 1) / 10, (tm->tm_year - 80) % 10,
+         (tm->tm_year - 80) / 10 % 10);
+   later = tm->tm_hour * 3600L + tm->tm_min * 60 + tm->tm_sec;
+   if (start < 86390L && later >= start) /* not around midnight */
+   {
+      check(&c, "date is not the host's", !strcmp(date, host));
+      check(&c, "time is not the host's", later - start < 10);
+   }
+   retro_serialize(state, size);
+   run(600, 0);
+   later = read_clock(NULL);
+   check(&c, "10 s of frames are not 10 s", (later - start + 86400L) % 86400L == 10);
+   retro_unserialize(state, size);
+   check(&c, "not back at the time of the state", read_clock(NULL) == start);
+   run(600, 0);
+   check(&c, "runs differently after a load", read_clock(NULL) == later);
+   retro_unload_game();
+}
+
+/* Tables, pages and commands of the VDP reach past small and odd VRAM sizes.
+ * Needs the address sanitizer to see all of it. */
+static void test_vram(void)
+{
+   static const command_t c = { "VRAM", 0xC0, 0, KIND_COMMAND };
+   static const char *const sizes[] = { "32KB", "192KB" };
+   static const unsigned char modes[][2] =
+   {
+      { 0x00, 0x40 }, { 0x02, 0x40 }, { 0x04, 0x40 }, { 0x06, 0x40 },
+      { 0x08, 0x40 }, { 0x0A, 0x40 }, { 0x0E, 0x40 }, { 0x04, 0x50 }
+   };
+   unsigned i, j, r;
+
+   for (i = 0; i < 2; i++)
+   {
+      vram_pages = sizes[i];
+      msx_mode   = i ? "MSX2" : "MSX1";
+      if (!build_rom(&c) || !write_file("MSX.ROM", rom, 0x8000) || !retro_load_game(NULL))
+      {
+         check(&c, "setup", 0);
+         break;
+      }
+      run(6, 0);
+      for (j = 0; j < sizeof(modes) / sizeof(modes[0]); j++)
+      {
+         VDPOut(0, modes[j][0]);
+         VDPOut(1, modes[j][1]);
+         for (r = 2; r < 7; r++)
+            VDPOut((uint8_t)r, 0xFF);
+         VDPOut(10, 0xFF);
+         VDPOut(11, 0xFF);
+         VDPOut(14, 0xFF);
+         InZ80(0x99);
+         OutZ80(0x99, 0xFF);
+         OutZ80(0x99, 0x7F);
+         OutZ80(0x98, 0x55);
+         run(1, 0);
+      }
+      retro_unload_game();
+   }
+   vram_pages = NULL;
+   msx_mode   = "MSX2";
+   remove("MSX.ROM");
+}
+
+/* Images can be added, replaced and taken out while the machine runs */
+static void test_disks(void)
+{
+   static const command_t c = { "disks", 0xC0, 0, KIND_COMMAND };
+   static unsigned char image[737280];
+   struct retro_game_info info;
+
+   memset(&info, 0, sizeof(info));
+   if (!build_rom(&c) || !write_file("a.dsk", image, sizeof(image))
+         || !write_file("b.dsk", image, sizeof(image))
+         || !write_file("test.m3u", "a.dsk\nb.dsk\n", 12))
+   {
+      check(&c, "setup", 0);
+      return;
+   }
+   memset(&disk_control, 0, sizeof(disk_control));
+   info.path = "test.m3u";
+   if (retro_load_game(&info) && disk_control.replace_image_index)
+   {
+      run(1, 0);
+      check(&c, "two images", disk_control.get_num_images() == 2);
+      disk_control.set_image_index(1);
+      check(&c, "image past the last one", !disk_control.replace_image_index(2, NULL));
+      check(&c, "image not taken out", disk_control.replace_image_index(0, NULL)
+            && disk_control.get_num_images() == 1);
+      check(&c, "current image moved", disk_control.get_image_index() == 0);
+      info.path = "a.dsk";
+      check(&c, "image not added", disk_control.add_image_index()
+            && disk_control.replace_image_index(1, &info)
+            && disk_control.set_image_index(1));
+      run(1, 0);
+      retro_unload_game();
+   }
+   else
+      check(&c, "no disk control", 0);
+   remove("a.dsk");
+   remove("b.dsk");
+   remove("test.m3u");
+}
+
+/* The command that loads a tape is typed from where a state left it */
+static void test_typing(unsigned char *state, size_t size)
+{
+   static const command_t c = { "typing", 0xC0, 0, KIND_COMMAND };
+   static unsigned char tape[32];
+   struct retro_game_info info;
+   const char *at, *end;
+
+   memset(&info, 0, sizeof(info));
+   memset(tape, 0xEA, 10);
+   info.path = "test.cas";
+   if (!build_rom(&c) || !write_file("test.cas", tape, sizeof(tape))
+         || !retro_load_game(&info))
+   {
+      check(&c, "setup", 0);
+      return;
+   }
+   at = autotype;
+   check(&c, "nothing to type", at != NULL);
+   run(420, 0);
+   check(&c, "typing did not start", autotype > at);
+   at = autotype;
+   retro_serialize(state, size);
+   run(200, 0);
+   end = autotype;
+   check(&c, "typing did not go on", end > at);
+   retro_unserialize(state, size);
+   check(&c, "typing is not back", autotype == at);
+   run(200, 0);
+   check(&c, "typed something else", autotype == end);
+   retro_unload_game();
+   remove("test.cas");
+}
+
 /* A state is for any session: it holds no addresses of this one */
 static void test_opll(unsigned char *state, size_t size)
 {
@@ -616,6 +929,12 @@ int main(void)
    test_hires();
    test_rate();
    test_content();
+   test_sram(state, size);
+   test_banks(state, size);
+   test_clock(state, size);
+   test_vram();
+   test_disks();
+   test_typing(state, size);
    free(state);
    retro_deinit();
    remove("MSX2.ROM");

@@ -158,6 +158,8 @@ uint16_t FMPACKey;                 /* MAGIC = SRAM active    */
 /** Real-time clock ******************************************/
 uint8_t RTCReg,RTCMode;               /* RTC register numbers   */
 uint8_t RTC[4][13];                   /* RTC registers          */
+static int64_t RTCTime;               /* Local time, s since 1970 */
+static int RTCFrames;                 /* Frames into the second */
 
 /** Video processor ******************************************/
 uint8_t *ChrGen,*ChrTab,*ColTab;      /* VDP tables (screen)    */
@@ -179,6 +181,20 @@ int  Palette[16];                  /* Current palette        */
 static uint8_t Drawing;               /* 1: In the active area  */
 static uint8_t BFlag,BCount;          /* TEXT80 blink state     */
 static uint8_t ACount;                /* Autofire counter       */
+
+/** Cartridges and clock in a saved state ********************/
+enum { PAGE_FIXED,PAGE_EMPTY,PAGE_ROM,PAGE_SRAM,PAGE_SCCI };
+
+typedef struct
+{
+  int64_t Time;
+  int32_t Frames;
+  uint8_t Kind[MAXSLOTS][4],Page[MAXSLOTS][4],Mapper[MAXSLOTS][4];
+  uint8_t Registers[4][13];
+  uint8_t Keys[16];
+  uint8_t HasSRAM[MAXSLOTS];
+  uint8_t Pad[2];
+} CartState;
 
 /** Cheat entries ********************************************/
 int MCFCount     = 0;              /* Size of MCFEntries[]   */
@@ -339,9 +355,9 @@ void Printer(uint8_t V);             /* Send a character to a printer   */
 void PPIOut(uint8_t New,uint8_t Old);   /* Set PPI bits (key click, etc.)  */
 int  CheckSprites(void);          /* Check for sprite collisions     */
 uint8_t RTCIn(uint8_t R);               /* Read RTC registers              */
+static void StartRTC(void);        /* Set the clock from the host     */
 uint8_t SetScreen(void);             /* Change screen mode              */
 uint16_t SetIRQ(uint8_t IRQ);            /* Set/Reset IRQ                   */
-uint16_t StateID(void);               /* Compute emulation state ID      */
 int  ApplyCheats(void);           /* Apply RAM-based cheats          */
 
 static int hasext(const char *FileName,const char *Ext);
@@ -519,6 +535,7 @@ int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
   /* Try loading CMOS memory contents */
   if(!LoadROM("CMOS.ROM",sizeof(RTC),(uint8_t *)RTC))
      memcpy(RTC,RTCInit,sizeof(RTC));
+  StartRTC();
 
   /* Try loading Kanji alphabet ROM */
   if((Kanji = LoadROM("KANJI.ROM",0x20000,0))) { }
@@ -831,13 +848,16 @@ int ResetMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
   /* If changing amount of VRAM... */
   if(NewVRAMPages!=VRAMPages)
   {
-    if((P1=GetMemory(NewVRAMPages*0x4000)))
+    /* The VDP can address pages up to a power of 2, and tables */
+    /* and commands reach through 128kB and a little further    */
+    for(J=1;J<NewVRAMPages;J<<=1);
+    I = (J<8? 8:J)*0x4000+0x2000;
+    if((P1=GetMemory(I)))
     {
-      memset(P1,0x00,NewVRAMPages*0x4000);
+      memset(P1,0x00,I);
       FreeMemory(VRAM);
-      VRAMPages = NewVRAMPages;
-      VRAM      = P1;
-      for(J=1;J<VRAMPages;J<<=1);
+      VRAMPages    = NewVRAMPages;
+      VRAM         = P1;
       VRAMPageMask = J-1;
     }
   }
@@ -858,6 +878,9 @@ int ResetMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
     RAM[J*2]            = MemMap[0][0][J*2];
     RAM[J*2+1]          = MemMap[0][0][J*2+1];
   }
+
+  /* FMPAC SRAM is locked */
+  FMPACKey=0x0000;
 
   /* For all MegaROMs... */
   for(J=0;J<MAXSLOTS;++J)
@@ -1816,10 +1839,7 @@ uint8_t SetScreen(void)
 /*************************************************************/
 void SetMegaROM(int Slot,uint8_t P0,uint8_t P1,uint8_t P2,uint8_t P3)
 {
-  uint8_t PS,SS;
-
-  /* @@@ ATTENTION: MUST ADD SUPPORT FOR SRAM HERE!   */
-  /* @@@ The FFh value must be treated as a SRAM page */
+  uint8_t Pages[4],PS,SS,J;
 
   /* Slot number must be valid */
   if((Slot<0)||(Slot>=MAXSLOTS)) return;
@@ -1832,21 +1852,31 @@ void SetMegaROM(int Slot,uint8_t P0,uint8_t P1,uint8_t P2,uint8_t P3)
   /* Drop out if slots not found */
   if(PS>=4) return;
 
-  /* Apply masks to ROM pages */
-  P0&=ROMMask[Slot];
-  P1&=ROMMask[Slot];
-  P2&=ROMMask[Slot];
-  P3&=ROMMask[Slot];
-  /* Set memory map */
-  MemMap[PS][SS][2]=ROMData[Slot]+P0*0x2000;
-  MemMap[PS][SS][3]=ROMData[Slot]+P1*0x2000;
-  MemMap[PS][SS][4]=ROMData[Slot]+P2*0x2000;
-  MemMap[PS][SS][5]=ROMData[Slot]+P3*0x2000;
-  /* Set ROM mappers */
-  ROMMapper[Slot][0]=P0;
-  ROMMapper[Slot][1]=P1;
-  ROMMapper[Slot][2]=P2;
-  ROMMapper[Slot][3]=P3;
+  Pages[0]=P0;
+  Pages[1]=P1;
+  Pages[2]=P2;
+  Pages[3]=P3;
+
+  for(J=0;J<4;++J)
+    /* FFh stands for SRAM, unless there are that many ROM pages */
+    if((Pages[J]==0xFF)&&(ROMMask[Slot]<0xFF)&&SRAMData[Slot]&&MAP_SRAM(ROMType[Slot]))
+    {
+      MemMap[PS][SS][J+2]=SRAMData[Slot]
+        +((ROMType[Slot]==MAP_ASCII16)&&(J&1)? 0x2000:0);
+      ROMMapper[Slot][J]=0xFF;
+    }
+    else
+    {
+      ROMMapper[Slot][J]=Pages[J]&ROMMask[Slot];
+      MemMap[PS][SS][J+2]=ROMData[Slot]+ROMMapper[Slot][J]*0x2000;
+    }
+
+  /* FMPAC shows SRAM in the first two pages once unlocked */
+  if((ROMType[Slot]==MAP_FMPAC)&&(FMPACKey==FMPAC_MAGIC)&&SRAMData[Slot])
+  {
+    MemMap[PS][SS][2]=SRAMData[Slot];
+    MemMap[PS][SS][3]=SRAMData[Slot]+0x2000;
+  }
 }
 
 /** VDPOut() *************************************************/
@@ -1924,15 +1954,38 @@ void PPIOut(uint8_t New,uint8_t Old)
 {
 }
 
+/** StartRTC() ***********************************************/
+/** Set the clock to the time of the host. From there it    **/
+/** runs on emulated time, so that it is a part of the      **/
+/** machine's state.                                        **/
+/*************************************************************/
+static void StartRTC(void)
+{
+  time_t Now    = time(NULL);
+  struct tm *TM = localtime(&Now);
+  int Y,M,Era,Year,Day;
+
+  RTCFrames = 0;
+  RTCTime   = 0;
+  if(!TM||(TM->tm_year<70)) return;
+
+  /* Years start in March here, with the leap day at the end */
+  M    = TM->tm_mon>1? TM->tm_mon-2:TM->tm_mon+10;
+  Y    = TM->tm_year+1900-(TM->tm_mon<2? 1:0);
+  Era  = Y/400;
+  Year = Y-Era*400;
+  Day  = (153*M+2)/5+TM->tm_mday-1;
+  Day += Year*365+Year/4-Year/100+Era*146097-719468;
+  RTCTime = (int64_t)Day*86400+TM->tm_hour*3600L+TM->tm_min*60+TM->tm_sec;
+}
+
 /** RTCIn() **************************************************/
 /** Read value from a given RTC register.                   **/
 /*************************************************************/
 uint8_t RTCIn(uint8_t R)
 {
-  static time_t PrevTime;
-  static struct tm TM;
+  int S,Day,Era,Y,M;
   uint8_t J;
-  time_t CurTime;
 
   /* Only 16 registers/mode */
   R&=0x0F;
@@ -1945,31 +1998,39 @@ uint8_t RTCIn(uint8_t R)
     if(J) J=RTC[J][R];
     else
     {
-      /* Retrieve system time if any time passed */
-      CurTime=time(NULL);
-      if(CurTime!=PrevTime)
-      {
-        TM=*localtime(&CurTime);
-        PrevTime=CurTime;
-      }
+      S   = (int)(RTCTime%86400);
+      Day = (int)(RTCTime/86400);
 
-      /* Parse contents of last retrieved TM */
       switch(R)
       {
-        case 0:  J=TM.tm_sec%10;break;
-        case 1:  J=TM.tm_sec/10;break;
-        case 2:  J=TM.tm_min%10;break;
-        case 3:  J=TM.tm_min/10;break;
-        case 4:  J=TM.tm_hour%10;break;
-        case 5:  J=TM.tm_hour/10;break;
-        case 6:  J=TM.tm_wday;break;
-        case 7:  J=TM.tm_mday%10;break;
-        case 8:  J=TM.tm_mday/10;break;
-        case 9:  J=(TM.tm_mon+1)%10;break;
-        case 10: J=(TM.tm_mon+1)/10;break;
-        case 11: J=(TM.tm_year-80)%10;break;
-        case 12: J=((TM.tm_year-80)/10)%10;break;
-        default: J=0x0F;break;
+        case 0:  J=S%10;break;
+        case 1:  J=S%60/10;break;
+        case 2:  J=S/60%10;break;
+        case 3:  J=S/60%60/10;break;
+        case 4:  J=S/3600%10;break;
+        case 5:  J=S/3600/10;break;
+        case 6:  J=(Day+4)%7;break; /* 1970 began on a Thursday */
+        default:
+          /* Years start in March here, with the leap day at the end */
+          Day += 719468;
+          Era  = Day/146097;
+          Day -= Era*146097;
+          Y    = (Day-Day/1460+Day/36524-Day/146096)/365;
+          Day -= Y*365+Y/4-Y/100;
+          M    = (5*Day+2)/153;
+          Day -= (153*M+2)/5-1;
+          Y   += Era*400+(M>9? 1:0);
+          M    = M>9? M-9:M+3;
+          switch(R)
+          {
+            case 7:  J=Day%10;break;
+            case 8:  J=Day/10;break;
+            case 9:  J=M%10;break;
+            case 10: J=M/10;break;
+            case 11: J=(Y-1980)%10;break;
+            case 12: J=((Y-1980)/10)%10;break;
+          }
+          break;
       }
     }
 
@@ -2063,6 +2124,9 @@ uint16_t LoopZ80(Z80 *R)
     {
       /* Drawing now... */
       Drawing=1;
+
+      /* The clock goes by the rate that frames are shown at */
+      if(++RTCFrames>=(VIDEO(MSX_PAL)? 50:60)) { RTCFrames=0;++RTCTime; }
 
       /* Reset VRefresh bit */
       VDPStatus[2]&=0xBF;
@@ -2284,30 +2348,6 @@ int CheckSprites(void)
 
   /* No collisions */
   return(0);
-}
-
-/** StateID() ************************************************/
-/** Compute 16bit emulation state ID used to identify .STA  **/
-/** files.                                                  **/
-/*************************************************************/
-uint16_t StateID(void)
-{
-  uint16_t ID;
-  int J,I;
-
-  ID=0x0000;
-
-  /* Add up cartridge ROMs, BIOS, BASIC, ExtBIOS, and DiskBIOS uint8_ts */
-  for(I=0;I<MAXSLOTS;++I)
-    if(ROMData[I]) for(J=0;J<(ROMMask[I]+1)*0x2000;++J) ID+=I^ROMData[I][J];
-  if(MemMap[0][0][0]&&(MemMap[0][0][0]!=EmptyRAM))
-    for(J=0;J<0x8000;++J) ID+=MemMap[0][0][0][J];
-  if(MemMap[3][1][0]&&(MemMap[3][1][0]!=EmptyRAM))
-    for(J=0;J<0x4000;++J) ID+=MemMap[3][1][0][J];
-  if(MemMap[3][1][2]&&(MemMap[3][1][2]!=EmptyRAM))
-    for(J=0;J<0x4000;++J) ID+=MemMap[3][1][2][J];
-
-  return(ID);
 }
 
 /** MakeFileName() *******************************************/
@@ -3279,6 +3319,138 @@ int LoadMCF(const char *Name)
 static const uint8_t VDPEngineTag[4] = { 'V','D','P','E' };
 static const uint8_t FDCTag[4]       = { 'F','D','C','1' };
 static const uint8_t SoundTag[4]     = { 'S','N','D','1' };
+static const uint8_t CartTag[4]      = { 'C','R','T','1' };
+
+/** SaveCarts() **********************************************/
+/** Save what cartridge pages show, their SRAM, the clock   **/
+/** and its registers. Returns the size used, or 0 if it    **/
+/** does not fit.                                           **/
+/*************************************************************/
+#define HAS_SRAM(Slot) \
+  (SRAMData[Slot]&&(SRAMData[Slot]!=EmptyRAM)&&MAP_SRAM(ROMType[Slot]))
+
+static uint8_t **CartPages(int Slot)
+{
+  int PS,SS;
+
+  for(PS=0;PS<4;++PS)
+    for(SS=0;SS<4;++SS)
+      if(CartMap[PS][SS]==Slot) return(&MemMap[PS][SS][2]);
+  return(0);
+}
+
+static unsigned int SaveCarts(uint8_t *Buf,unsigned int MaxSize)
+{
+  unsigned int Size = sizeof(CartState);
+  CartState C;
+  uint8_t **Pages,*P;
+  int I,J;
+
+  for(I=0;I<MAXSLOTS;++I) if(HAS_SRAM(I)) Size+=0x4000;
+  if(Size>MaxSize) return(0);
+
+  memset(&C,0,sizeof(C));
+  C.Time   = RTCTime;
+  C.Frames = RTCFrames;
+  memcpy(C.Registers,RTC,sizeof(C.Registers));
+  for(J=0;J<16;++J) C.Keys[J]=KeyState[J];
+
+  Buf+=sizeof(C);
+  for(I=0;I<MAXSLOTS;++I)
+  {
+    for(J=0,Pages=CartPages(I);J<4;++J)
+    {
+      C.Mapper[I][J] = ROMMapper[I][J];
+      /* Only mappers and empty SCC-I slots switch pages */
+      if(!Pages||(ROMData[I]? !ROMMask[I]:I>=MAXCARTS)) continue;
+      P = Pages[J];
+      C.Kind[I][J] = PAGE_EMPTY;
+      if(ROMData[I]&&(P>=ROMData[I])&&(P<ROMData[I]+(ROMMask[I]+1)*0x2000))
+      { C.Kind[I][J]=PAGE_ROM;C.Page[I][J]=(P-ROMData[I])>>13; }
+      else if(HAS_SRAM(I)&&(P>=SRAMData[I])&&(P<SRAMData[I]+0x4000))
+      { C.Kind[I][J]=PAGE_SRAM;C.Page[I][J]=(P-SRAMData[I])>>13; }
+      else if(SCCIRAM&&(P>=SCCIRAM)&&(P<SCCIRAM+16*0x2000))
+      { C.Kind[I][J]=PAGE_SCCI;C.Page[I][J]=(P-SCCIRAM)>>13; }
+    }
+
+    if(HAS_SRAM(I))
+    {
+      C.HasSRAM[I] = 1;
+      memcpy(Buf,SRAMData[I],0x4000);
+      Buf+=0x4000;
+    }
+  }
+  memcpy(Buf-Size,&C,sizeof(C));
+  return(Size);
+}
+
+/** LoadCarts() **********************************************/
+/** Restore a SaveCarts() buffer. Returns the size read, or **/
+/** 0 (nothing changed) if the buffer is short.             **/
+/*************************************************************/
+static unsigned int LoadCarts(const uint8_t *Buf,unsigned int MaxSize)
+{
+  unsigned int Size = sizeof(CartState);
+  CartState C;
+  uint8_t **Pages;
+  int I,J,N;
+
+  if(Size>MaxSize) return(0);
+  memcpy(&C,Buf,sizeof(C));
+  for(I=0;I<MAXSLOTS;++I) if(C.HasSRAM[I]) Size+=0x4000;
+  if(Size>MaxSize) return(0);
+
+  /* The clock has 4 digits for a year */
+  RTCTime   = (C.Time<0)||(C.Time>=(int64_t)2932897*86400)? 0:C.Time;
+  RTCFrames = (C.Frames<0)||(C.Frames>60)? 0:C.Frames;
+  memcpy(RTC,C.Registers,sizeof(RTC));
+  for(J=0;J<16;++J) KeyState[J]=C.Keys[J];
+
+  Buf+=sizeof(C);
+  for(I=0;I<MAXSLOTS;++I)
+  {
+    if(C.HasSRAM[I])
+    {
+      /* Have it saved along with the game it now belongs to */
+      if(HAS_SRAM(I)&&memcmp(SRAMData[I],Buf,0x4000))
+      {
+        memcpy(SRAMData[I],Buf,0x4000);
+        SaveSRAM[I]=1;
+      }
+      Buf+=0x4000;
+    }
+
+    if((Pages=CartPages(I)))
+      for(J=0;J<4;++J)
+      {
+        N = C.Page[I][J];
+        switch(C.Kind[I][J])
+        {
+          case PAGE_EMPTY:
+            if(ROMData[I]) continue;
+            Pages[J]=EmptyRAM;
+            break;
+          case PAGE_ROM:
+            if(!ROMData[I]||(N>ROMMask[I])) continue;
+            Pages[J]=ROMData[I]+N*0x2000;
+            break;
+          case PAGE_SRAM:
+            if(!HAS_SRAM(I)) continue;
+            Pages[J]=SRAMData[I]+(N&1)*0x2000;
+            break;
+          case PAGE_SCCI:
+            if(!SCCIRAM||ROMData[I]) continue;
+            Pages[J]=SCCIRAM+(N&0x0F)*0x2000;
+            break;
+          default:
+            continue;
+        }
+        ROMMapper[I][J]=C.Mapper[I][J];
+      }
+  }
+
+  return(Size);
+}
 
 /** SaveState() **********************************************/
 /** Save emulation state to a memory buffer. Returns size   **/
@@ -3387,6 +3559,11 @@ unsigned int SaveState(unsigned char *Buf,unsigned int MaxSize)
   if(!(J=SaveSound(Buf+Size,MaxSize-Size))) return(0);
   Size+=J;
 
+  /* Cartridge pages, SRAM and clock */
+  SaveDATA(CartTag,4);
+  if(!(J=SaveCarts(Buf+Size,MaxSize-Size))) return(0);
+  Size+=J;
+
   /* Return amount of data written */
   return(Size);
 }
@@ -3417,6 +3594,13 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   PSG.First    = FIRST_AY8910_CHANNEL;
   OPLL.First   = FIRST_YM2413_CHANNEL;
   SCChip.First = FIRST_SCC_CHANNEL;
+
+  /* These are used as an index */
+  VDP[14]     &= VRAMPageMask;
+  VDP[15]     &= 0x0F;
+  VDP[16]     &= 0x0F;
+  PSG.Latch   &= 0x0F;
+  PSG.EPhase  &= 0x1F;
   LoadARRAY(State);
   LoadDATA(RAMData,RAMPages*0x4000);
   LoadDATA(VRAM,VRAMPages*0x4000);
@@ -3473,16 +3657,17 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   VDPData    = State[J++];
   PLatch     = State[J++];
   ALatch     = State[J++];
-  VAddr      = State[J++];
+  VAddr      = State[J++]&0x3FFF;
   VKey       = State[J++];
   PKey       = State[J++];
   J++;                      /* was WKey = State[J++]; */
   IRQPending = State[J++];
   ScanLine   = State[J++];
+  if((ScanLine<0)||(ScanLine>312)) ScanLine=0;
   RTCReg     = State[J++];
   RTCMode    = State[J++];
-  KanLetter  = State[J++];
-  KanCount   = State[J++];
+  KanLetter  = State[J++]&0x1FFE0;
+  KanCount   = State[J++]&0x1F;
   IOReg      = State[J++];
   PSLReg     = State[J++];
   FMPACKey   = State[J++];
@@ -3491,8 +3676,8 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   for(I=0;I<4;++I)
   {
     SSLReg[I]       = State[J++];
-    PSL[I]          = State[J++];
-    SSL[I]          = State[J++];
+    PSL[I]          = State[J++]&0x03;
+    SSL[I]          = State[J++]&0x03;
     EnWrite[I]      = State[J++];
     RAMMapper[I]    = State[J++];
   }
@@ -3535,6 +3720,11 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   for(I=0;I<MAXSLOTS;++I)
     if(ROMData[I]&&ROMMask[I])
       SetMegaROM(I,ROMMapper[I][0],ROMMapper[I][1],ROMMapper[I][2],ROMMapper[I][3]);
+
+  /* Set cartridge pages as they were, whatever they show */
+  if(HaveSound&&(Size+4<=MaxSize)&&!memcmp(Buf+Size,CartTag,4)
+   &&(J=LoadCarts(Buf+Size+4,MaxSize-Size-4)))
+    Size+=4+J;
 
   /* Set main address space pages */
   for(I=0;I<4;++I)
