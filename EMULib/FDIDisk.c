@@ -430,7 +430,7 @@ int LoadFDI(FDIDisk *D,const char *FileName,int Format)
           DDir[1] = Buf[1];
           DDir[2] = Buf[2];
           DDir[3] = Buf[3];
-//          DDir[4] = (1<<L)|(~Buf[4]&0x80);
+/*          DDir[4] = (1<<L)|(~Buf[4]&0x80); */
           DDir[4] = (1<<L)|((Buf[5]&0x40)<<1);
           DDir[5] = K&0xFF;
           DDir[6] = K>>8;

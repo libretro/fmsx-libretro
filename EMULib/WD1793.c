@@ -262,8 +262,8 @@ uint8_t Write1793(WD1793 *D,uint8_t A,uint8_t V)
           if(V&C_SETTRACK) D->R[1]=D->Track[D->Drive];
           /* Update status register */
           D->R[0] = F_INDEX|(D->Track[D->Drive]? 0:F_TRACK0);
-// @@@ WHY USING J HERE?
-//                  | (J&&(V&C_VERIFY)? 0:F_SEEKERR);
+/* @@@ WHY USING J HERE? */
+/*                  | (J&&(V&C_VERIFY)? 0:F_SEEKERR); */
           /* Generate IRQ */
           D->IRQ  = WD1793_IRQ;          
           break;
@@ -348,7 +348,7 @@ uint8_t Write1793(WD1793 *D,uint8_t A,uint8_t V)
           break;
 
         case 0xF0: /* WRITE-TRACK, i.e., format */
-          // not implementing the full protocol (involves parsing lead-in & lead-out); simply setting track data to 0xe5
+          /* not implementing the full protocol (involves parsing lead-in & lead-out); simply setting track data to 0xe5 */
           if(D->Ptr=SeekFDI(D->Disk[D->Drive],0,D->Track[D->Drive],0,D->R[1],1))
           {
             memset(D->Ptr, 0xe5, D->Disk[D->Drive]->SecSize * D->Disk[D->Drive]->Sectors);
@@ -372,7 +372,7 @@ uint8_t Write1793(WD1793 *D,uint8_t A,uint8_t V)
       break;
 
     case WD1793_SYSTEM:
-// @@@ Too verbose
+/* @@@ Too verbose */
       /* Reset controller if S_RESET goes up */
       if((D->R[4]^V)&V&S_RESET) Reset1793(D,D->Disk[0],WD1793_KEEP);
       /* Set disk #, side #, ignore the density (@@@) */

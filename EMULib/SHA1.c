@@ -103,30 +103,30 @@ int ComputeSHA1(SHA1 *State)
   if(State->Error) return(0);
   if(State->Done)  return(1);
 
-  //
-  // Padding digest to required number of bits
-  //
+  /*  */
+  /* Padding digest to required number of bits */
+  /*  */
 
-  // Make sure buffer is not full
+  /* Make sure buffer is not full */
   ProcessSHA1(State);
 
-  // Add 0x80
+  /* Add 0x80 */
   State->Buf[State->Ptr++] = 0x80;
 
-  // If not enough space for message length...
+  /* If not enough space for message length... */
   if(State->Ptr>sizeof(State->Buf)-8)
   {
-    // Pad with zeros
+    /* Pad with zeros */
     while(State->Ptr<sizeof(State->Buf))
       State->Buf[State->Ptr++] = 0;
     ProcessSHA1(State);
   }
 
-  // Pad with more zeros, leaving 8 octets at the end
+  /* Pad with more zeros, leaving 8 octets at the end */
   while(State->Ptr<sizeof(State->Buf)-8)
     State->Buf[State->Ptr++] = 0;
 
-  // Store the message length as the last 8 octets
+  /* Store the message length as the last 8 octets */
   State->Buf[State->Ptr++] = (State->LenH>>24) & 0xFF;
   State->Buf[State->Ptr++] = (State->LenH>>16) & 0xFF;
   State->Buf[State->Ptr++] = (State->LenH>>8)  & 0xFF;
@@ -138,7 +138,7 @@ int ComputeSHA1(SHA1 *State)
 
   ProcessSHA1(State);
 
-  // Done
+  /* Done */
   State->Done = 1;
   return(1);
 }
@@ -155,7 +155,7 @@ int InputSHA1(SHA1 *State,const unsigned char *Data,unsigned int Size)
 
   while(Size)
   {
-    // Make sure buffer is not full
+    /* Make sure buffer is not full */
     ProcessSHA1(State);
 
     N = sizeof(State->Buf)-State->Ptr;
@@ -165,7 +165,7 @@ int InputSHA1(SHA1 *State,const unsigned char *Data,unsigned int Size)
     Data       += N;
     Size       -= N;
 
-    // Message length is in bits
+    /* Message length is in bits */
     State->LenL = (State->LenL+(N<<3)) & 0xFFFFFFFF;
     if(State->LenL<(N<<3)) State->LenH = (State->LenH+1) & 0xFFFFFFFF;
   }

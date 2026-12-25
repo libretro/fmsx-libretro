@@ -38,7 +38,7 @@ static const unsigned char Envelopes[16][32] =
 
 static const int Volumes[16] =
 { 0,1,2,4,6,8,11,16,23,32,45,64,90,128,180,255 };
-//{ 0,16,33,50,67,84,101,118,135,152,169,186,203,220,237,254 };
+/* { 0,16,33,50,67,84,101,118,135,152,169,186,203,220,237,254 }; */
 
 /** Reset8910() **********************************************/
 /** Reset the sound chip and use sound channels from the    **/
@@ -280,8 +280,8 @@ void Sync8910(AY8910 *D,uint8_t Sync)
           /* Compute melodic channel frequency */
           K = J<<1;
           K = ((int)(D->R[K+1]&0x0F)<<8)+D->R[K];
-          // Eggerland Mystery 1 (MSX) uses 0 to silence sound
-          //Freq = D->Clock/(K? K:0x1000);
+          /* Eggerland Mystery 1 (MSX) uses 0 to silence sound */
+          /* Freq = D->Clock/(K? K:0x1000); */
           Freq = K? D->Clock/K:0;
         }
         else

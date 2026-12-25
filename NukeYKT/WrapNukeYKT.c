@@ -30,14 +30,14 @@ void NukeYKT_GenerateChannels(YM2413_NukeYKT *opll, uint32_t n)
   for (l=0;l<n;l++) {
     if (l<opll->port_write_index)
       OPLL_Write(&opll->opll, opll->writes[l].port, opll->writes[l].value);
-    // After every port write at least 1 sample must be generated.
-    // Go through 18 writes to get exactly one sample per channel - which we add together.
+    /* After every port write at least 1 sample must be generated. */
+    /* Go through 18 writes to get exactly one sample per channel - which we add together. */
     opll->samples[opll->sample_write_index] += OPLL_ClockSample(&opll->opll);
-    if (opll->sample_write_index < NUM_SAMPLES_PER_FRAME) // 'handle' overflow that happens at initial frame
+    if (opll->sample_write_index < NUM_SAMPLES_PER_FRAME) /* 'handle' overflow that happens at initial frame */
       opll->sample_write_index++;
   }
 
-  // move any unused writes to index 0
+  /* move any unused writes to index 0 */
   if (opll->port_write_index>l)
   {
     opll->port_write_index-=l;
@@ -67,6 +67,6 @@ void NukeYKT_WritePort2413(YM2413_NukeYKT *opll, bool port, byte value)
   opll->writes[opll->port_write_index].value=value;
   opll->port_write_index++;
   if (opll->port_write_index>=sizeof(opll->writes)/sizeof(Write))
-    // wrap around - should only happen when fMSX YM2413 emulation is on. There are 32 slots, and rarely more than 2 are used in practice (with NukeYKT enabled).
+    /* wrap around - should only happen when fMSX YM2413 emulation is on. There are 32 slots, and rarely more than 2 are used in practice (with NukeYKT enabled). */
     opll->port_write_index=0;
 }

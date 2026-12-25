@@ -83,10 +83,10 @@ static void InitYJK(void)
 {
   int J,C;
 
-  // See http://map.grauw.nl/articles/yjk/
-  // YJK566 (17 bits of information, 131072 values) translates to RGB555 (15 bits, 32768 values)
-  // .. but because of overlapping & clipping that results in 16384 + 2884 = 19268 distinct colours
-  // (SCREEN10+11 YJK466, 16bits: 8192 + 4307 = 12499, plus 16 palette colours)
+  /* See http://map.grauw.nl/articles/yjk/ */
+  /* YJK566 (17 bits of information, 131072 values) translates to RGB555 (15 bits, 32768 values) */
+  /* .. but because of overlapping & clipping that results in 16384 + 2884 = 19268 distinct colours */
+  /* (SCREEN10+11 YJK466, 16bits: 8192 + 4307 = 12499, plus 16 palette colours) */
   for(J=0;J<YJK_BIAS;++J)
   {
     C = J<32? 0:(J-32)<<3;

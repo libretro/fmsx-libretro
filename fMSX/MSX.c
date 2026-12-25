@@ -119,7 +119,7 @@ const char *CasName = "DEFAULT.CAS";  /* Tape image file     */
 RFILE *CasStream;
 uint8_t tape_type = NO_TAPE;
 #define TAPE_HEADER_LEN 10
-// header values copied from openMSX CasImage.cc
+/* header values copied from openMSX CasImage.cc */
 #define ASCII_HEADER  0xEA
 #define BINARY_HEADER 0xD0
 #define BASIC_HEADER  0xD3
@@ -253,7 +253,7 @@ static const char *ROMNames[MAXMAPPERS+1] =
 /* Values taken from openMSX softwaredb.                  */
 static const char *GameMaster2SlotSpecialSHA1s[16] =
 {
-  // Contra
+  /* Contra */
   "1302d258c952e93666ecec12429d6d2c2f841f43",
   "90003c78975d00b1e5612fd00dffabb70d616ecd",
   "7964ba4c3c27b6a32d397157fd38dd1dc2f1e543",
@@ -261,7 +261,7 @@ static const char *GameMaster2SlotSpecialSHA1s[16] =
   "cc46a737acd729b2839ecd237d38b4a63cfb16cb",
   "bc06bd3d6f138da8f5d38b47e459b4d1942e49e4",
 
-  // Hai no Majutsushi
+  /* Hai no Majutsushi */
   "14403ca71d287084569e6c2f4124d2712c665219",
   "25022c4f5cfc805e93026fd5fda781e9a1807474",
   "3ff54468a5acf1ad44e85bdc993044aaa3165a63",
@@ -425,21 +425,14 @@ static void FreeAllMemory(void)
 /*************************************************************/
 int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
 {
-  /*** Joystick types: ***/
-  static const char *JoyTypes[] =
-  {
-    "nothing","normal joystick",
-    "mouse in joystick mode","mouse in real mode"
-  };
-
   /*** CMOS ROM default values: ***/
-  static const uint8_t RTCInit[4][13]  = // 4*13 _nibbles_ - only b3-0 are used
-  { // see https://www.msx.org/wiki/Ricoh_RP-5C01
-    {  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, // Current Time and Day - bypassed in RTCIn()
-    {  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, // Alarm, Hour Mode, Year Type
-//  {0xa, 0, 0, 1,0xd,1,15, 4, 7, 3, 0, 0, 0 }, // explicitly & correctly set Adjust, Screen, Beep, Logo color, Language & others, or ..
-    {  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },  // .. will be initialized to default when zeroed - store with SET SCREEN
-    {  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }  // Title, Passuint16_t, Prompt
+  static const uint8_t RTCInit[4][13]  = /* 4*13 _nibbles_ - only b3-0 are used */
+  { /* see https://www.msx.org/wiki/Ricoh_RP-5C01 */
+    {  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, /* Current Time and Day - bypassed in RTCIn() */
+    {  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, /* Alarm, Hour Mode, Year Type */
+/*  {0xa, 0, 0, 1,0xd,1,15, 4, 7, 3, 0, 0, 0 }, // explicitly & correctly set Adjust, Screen, Beep, Logo color, Language & others, or .. */
+    {  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },  /* .. will be initialized to default when zeroed - store with SET SCREEN */
+    {  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }  /* Title, Passuint16_t, Prompt */
   };
 
   int *T,I,J,K;
@@ -558,7 +551,7 @@ int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
   if((J<MAXSLOTS)&&LoadCart("FMPAC.ROM",J,MAP_FMPAC)) ++J;
 
   /* Load Konami GameMaster2/GameMaster cartridges */
-  J=0; // by default load GM2&GM in slot A
+  J=0; /* by default load GM2&GM in slot A */
   if(OPTION(MSX_GMASTER))
   {
     if(ROMName[0])
@@ -567,16 +560,16 @@ int StartMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
         for(I=0;GameMaster2SlotSpecialSHA1s[I];I++)
           if(!strcmp(sha1, GameMaster2SlotSpecialSHA1s[I]))
           {
-            J=1; // for 2 games, load GM2 in slot B
+            J=1; /* for 2 games, load GM2 in slot B */
             break;
           }
     }
     if(LoadCart("GMASTER2.ROM",J,MAP_GMASTER2))
     {
-      if(J==0) FirstCart=1; // if GM2 in slot A then load game in slot B
+      if(J==0) FirstCart=1; /* if GM2 in slot A then load game in slot B */
     }
     else if(LoadCart("GMASTER.ROM",0,0))
-      FirstCart=1; // load game in slot B
+      FirstCart=1; /* load game in slot B */
   }
 
   /* We are now back to working directory */
@@ -818,9 +811,9 @@ int ResetMSX(int NewMode,int NewRAMPages,int NewVRAMPages)
 
   /* Correct RAM and VRAM sizes */
   if((NewRAMPages<(MODEL(MSX_MSX1)? 4:8))||(NewRAMPages>256))
-    NewRAMPages=MODEL(MSX_MSX1)? 4:8; // MSX1 min&default: 64KiB, MSX2(+) min&default: 128KiB. Max 4MiB
+    NewRAMPages=MODEL(MSX_MSX1)? 4:8; /* MSX1 min&default: 64KiB, MSX2(+) min&default: 128KiB. Max 4MiB */
   if((NewVRAMPages<(MODEL(MSX_MSX1)? 2:8))||(NewVRAMPages>12))
-    NewVRAMPages=MODEL(MSX_MSX1)? 2:8; // MSX1 min&default: 32KiB, MSX2(+) min&default: 128KiB. Max 192KiB (nonstandard)
+    NewVRAMPages=MODEL(MSX_MSX1)? 2:8; /* MSX1 min&default: 32KiB, MSX2(+) min&default: 128KiB. Max 192KiB (nonstandard) */
 
   /* If changing amount of RAM... */
   if(NewRAMPages!=RAMPages)
@@ -962,7 +955,7 @@ uint8_t RdZ80(uint16_t A)
   if(((A&0x3F80)!=0x3F80)&&((A&0xD800)!=0x9800)) return(RAM[A>>13][A&0x1FFF]);
 
   /* Secondary slot selector */
-  if(A==0xFFFF /*&& ((PSL[3]==0 && !MODEL(MSX_MSX1)) || PSL[3]==3)*/) return(~SSLReg[PSL[3]]); // might be wrong - should only read back inverse when the primary slot is expanded. Commented code would fix that.
+  if(A==0xFFFF /*&& ((PSL[3]==0 && !MODEL(MSX_MSX1)) || PSL[3]==3)*/) return(~SSLReg[PSL[3]]); /* might be wrong - should only read back inverse when the primary slot is expanded. Commented code would fix that. */
 
   J  = A>>14;           /* 16kB page number 0-3  */
   PS = PSL[J];          /* Primary slot number   */
@@ -1108,8 +1101,8 @@ case 0x99: /* VDP status registers */
   /* Read an appropriate status register */
   Port=VDPStatus[VDP[15]];
   /* Reset VAddr latch sequencer */
-// @@@ This breaks Sir Lancelot on ColecoVision, so it must be wrong!
-//  VKey=1;
+/* @@@ This breaks Sir Lancelot on ColecoVision, so it must be wrong! */
+/*  VKey=1; */
   /* Update status register's contents */
   switch(VDP[15])
   {
@@ -1412,7 +1405,7 @@ void MapROM(uint16_t A,uint8_t V)
 
   /* SCC handling for no cart */
   /* Note: we don't do SCC-I handling if we _do_ have a ROM cart - SCC-I was only available in 2 flavours, both without ROM. */
-  if(I<2 && !ROMData[I] && 0x4000<=A && A<0xC000) // only support SCC(-I) in (unexpanded) external slots 1 & 2, page 1&2
+  if(I<2 && !ROMData[I] && 0x4000<=A && A<0xC000) /* only support SCC(-I) in (unexpanded) external slots 1 & 2, page 1&2 */
   {
     if ((A|1)==0xBFFF && !(Mode&MSX_NO_MEGARAM))
     {
@@ -1432,13 +1425,13 @@ void MapROM(uint16_t A,uint8_t V)
       switch (J)
       {
         case 2:
-          SCCOn[I]=(V&0x3F)==0x3F; // SCC enable - write xx111111 to 9000-97FF
+          SCCOn[I]=(V&0x3F)==0x3F; /* SCC enable - write xx111111 to 9000-97FF */
           break;
         case 3:
-          SCCOn[I]=(V&0x80); // SCC-I a.k.a. SCC+ enable - write 1xxxxxxx to B000-B7FF
+          SCCOn[I]=(V&0x80); /* SCC-I a.k.a. SCC+ enable - write 1xxxxxxx to B000-B7FF */
           break;
       }
-      V&=0x0F; // bitmask for 16 pages
+      V&=0x0F; /* bitmask for 16 pages */
       if(V!=ROMMapper[I][J] && !(Mode&MSX_NO_MEGARAM) && SCCIRAM)
       {
         RAM[J+2]=MemMap[PS][SS][J+2]=SCCIRAM+((int)V<<13);
@@ -1449,7 +1442,7 @@ void MapROM(uint16_t A,uint8_t V)
   }
 
   /* If writing to SCC... [whether we have a ROM in this slot or not] */
-  if(I<2 && SCCOn[I] && ((A&0xD800)==0x9800)) // D8==1101.1000 => ignore upper b5 for SCC/SCC-I and b0-3 for 8 mirrored SCC register blocks
+  if(I<2 && SCCOn[I] && ((A&0xD800)==0x9800)) /* D8==1101.1000 => ignore upper b5 for SCC/SCC-I and b0-3 for 8 mirrored SCC register blocks */
   {
     /* Compute SCC register number */
     J=A&0x00FF;
@@ -2183,7 +2176,7 @@ uint16_t LoopZ80(Z80 *R)
     /* Flush changes to sound channels */
     Sync8910(&PSG,AY8910_FLUSH);
 
-    // fmsx-libretro: do not sync SCC & FM-PAC every 8 scanlines; causes interference
+    /* fmsx-libretro: do not sync SCC & FM-PAC every 8 scanlines; causes interference */
   }
 
   if(OPTION(MSX_NUKEYKT))
@@ -2199,7 +2192,7 @@ uint16_t LoopZ80(Z80 *R)
     /* Check sprites and set Collision bit */
     if(!(VDPStatus[0]&0x20)&&CheckSprites()) VDPStatus[0]|=0x20;
 
-    // fmsx-libretro: keep sync SCC & FM-PAC at scanline 192 (version 4.9 & earlier)
+    /* fmsx-libretro: keep sync SCC & FM-PAC at scanline 192 (version 4.9 & earlier) */
     SyncSCC(&SCChip,SCC_FLUSH);
     if(!OPTION(MSX_NUKEYKT))
       Sync2413(&OPLL,YM2413_FLUSH);
@@ -2659,7 +2652,7 @@ int Cheats(int Switch)
           if(CheatCodes[J].Size>1)
             P[1] = CheatCodes[J].Orig>>8;
         }
-        else if((CheatCodes[J].Addr>>24)==0x01) // restore RAM-based values
+        else if((CheatCodes[J].Addr>>24)==0x01) /* restore RAM-based values */
         {
           WrZ80(CheatCodes[J].Addr&0xFFFF,CheatCodes[J].Orig&0xFF);
           if(CheatCodes[J].Size>1)
@@ -2698,7 +2691,7 @@ int GuessROM(const uint8_t *Buf,int Size)
 
     /* Scan file comparing CRCs */
     while(rfgets(S,sizeof(S)-4,F))
-      if(sscanf(S,"%08X %d",&J,&I)==2)
+      if(sscanf(S,"%08X %d",(unsigned int *)&J,&I)==2)
         if(K==J) { Result=I;break; }
 
     /* Done with the file */
@@ -3098,7 +3091,7 @@ int LoadCart(const char *FileName,int Slot,int Type)
     Type=GuessROM(P,Len<<13);
     if(Slot<MAXCARTS) SETROMTYPE(Slot,Type);
   }
-  else if (Type==MAP_GMASTER2 && Slot<MAXCARTS) SETROMTYPE(Slot,Type); // required to enable GM2 in slot A/B
+  else if (Type==MAP_GMASTER2 && Slot<MAXCARTS) SETROMTYPE(Slot,Type); /* required to enable GM2 in slot A/B */
 
   /* Save MegaROM type */
   ROMType[Slot]=Type;
@@ -3126,9 +3119,9 @@ int LoadCart(const char *FileName,int Slot,int Type)
     {
       /* Compose SRAM file name */
       strcpy(SRAMName[Slot],FileName);
-      T = (uint8_t*)(const char*)strrchr(SRAMName[Slot],'.');
+      T = strrchr(SRAMName[Slot],'.');
       if(T)
-         strcpy((char*)T,".sav");
+         strcpy(T,".sav");
       else
          strcat(SRAMName[Slot],".sav");
 
@@ -3285,6 +3278,7 @@ int LoadMCF(const char *Name)
 /* state; states saved before it was added end without it      */
 static const uint8_t VDPEngineTag[4] = { 'V','D','P','E' };
 static const uint8_t FDCTag[4]       = { 'F','D','C','1' };
+static const uint8_t SoundTag[4]     = { 'S','N','D','1' };
 
 /** SaveState() **********************************************/
 /** Save emulation state to a memory buffer. Returns size   **/
@@ -3388,6 +3382,11 @@ unsigned int SaveState(unsigned char *Buf,unsigned int MaxSize)
   if(!(J=Save1793(&FDC,Buf+Size,MaxSize-Size))) return(0);
   Size+=J;
 
+  /* Sound channels, at their place in the waveforms */
+  SaveDATA(SoundTag,4);
+  if(!(J=SaveSound(Buf+Size,MaxSize-Size))) return(0);
+  Size+=J;
+
   /* Return amount of data written */
   return(Size);
 }
@@ -3400,7 +3399,7 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
 {
   int State[256],J,I,K;
   unsigned int Size;
-  uint8_t Loop[6],HaveLoop;
+  uint8_t Loop[6],HaveLoop,HaveSound;
   const opll_patch_t *Patches;
 
   /* No data read yet */
@@ -3415,6 +3414,9 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   LoadSTRUCT(PSG);
   LoadSTRUCT(OPLL);
   LoadSTRUCT(SCChip);
+  PSG.First    = FIRST_AY8910_CHANNEL;
+  OPLL.First   = FIRST_YM2413_CHANNEL;
+  SCChip.First = FIRST_SCC_CHANNEL;
   LoadARRAY(State);
   LoadDATA(RAMData,RAMPages*0x4000);
   LoadDATA(VRAM,VRAMPages*0x4000);
@@ -3437,7 +3439,7 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   /* before the load does not draw into the restored VRAM, and */
   /* clear CE, so that software waiting for the lost operation */
   /* to finish does not wait for ever.                         */
-  HaveLoop = 0;
+  HaveLoop = HaveSound = 0;
   if((Size+4<=MaxSize)&&!memcmp(Buf+Size,VDPEngineTag,4)
    &&(J=LoadVDPEngine(Buf+Size+4,MaxSize-Size-4)))
   {
@@ -3450,6 +3452,15 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
     if((Size+4<=MaxSize)&&!memcmp(Buf+Size,FDCTag,4)
      &&(J=Load1793(&FDC,Buf+Size+4,MaxSize-Size-4)))
       Size+=4+J;
+
+    /* Sound channels */
+    if((Size+4<=MaxSize)&&!memcmp(Buf+Size,SoundTag,4)
+     &&(J=LoadSound(Buf+Size+4,MaxSize-Size-4,(const signed char *)SCChip.R,32,
+                    SCChip.First,SCC_CHANNELS)))
+    {
+      Size+=4+J;
+      HaveSound = 1;
+    }
   }
   else
   {
@@ -3559,10 +3570,13 @@ unsigned int LoadState(unsigned char *Buf,unsigned int MaxSize)
   }
 
   /* All sound channels could have been changed */
-  PSG.Changed     = (1<<AY8910_CHANNELS)-1;
-  SCChip.Changed  = (1<<SCC_CHANNELS)-1;
-  SCChip.WChanged = (1<<SCC_CHANNELS)-1;
-  OPLL.Changed    = (1<<YM2413_CHANNELS)-1;
+  if(!HaveSound)
+  {
+    PSG.Changed     = (1<<AY8910_CHANNELS)-1;
+    SCChip.Changed  = (1<<SCC_CHANNELS)-1;
+    SCChip.WChanged = (1<<SCC_CHANNELS)-1;
+    OPLL.Changed    = (1<<YM2413_CHANNELS)-1;
+  }
 
   /* Return amount of data read */
   return(Size);

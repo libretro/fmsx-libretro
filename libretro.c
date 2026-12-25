@@ -27,6 +27,7 @@
 static bool video_mode_dynamic=false;
 static unsigned frame_number=0;
 static unsigned fps;
+static unsigned reported_fps; /* what the frontend runs us at */
 static unsigned image_buffer_width;
 static unsigned image_buffer_height;
 
@@ -51,7 +52,7 @@ static char DSKName_buffer[PATH_MAX];
 static char FntName_buffer[PATH_MAX];
 static char AutoType_buffer[1024];
 char *autotype=0;
-#define BOOT_FRAME_COUNT 400  // a guesstimate when diskless boot is done
+#define BOOT_FRAME_COUNT 400  /* a guesstimate when diskless boot is done */
 
 #define FLUSH_NEVER     0
 #define FLUSH_IMMEDIATE 1
@@ -89,7 +90,7 @@ bool require_disk_rom = false;
 
 #define SND_RATE 48000
 
-// in screen mode 6 & 7 (512px wide), Wide.h doubles WIDTH
+/* in screen mode 6 & 7 (512px wide), Wide.h doubles WIDTH */
 #define BORDER 8
 #define WIDTH  (256+(BORDER<<1))
 #define HEIGHT (212+(BORDER<<1))
@@ -153,7 +154,7 @@ typedef struct
    int fmsx;
    const char *name;
 }keymap_t;
-keymap_t keymap[] = // only need to map the 88 basic keys; not SHIFTed ones
+keymap_t keymap[] = /* only need to map the 88 basic keys; not SHIFTed ones */
 {
    { RETROK_LEFT,       KBD_LEFT     , "left"},
    { RETROK_UP,         KBD_UP       , "up"},
@@ -197,7 +198,7 @@ keymap_t keymap[] = // only need to map the 88 basic keys; not SHIFTed ones
    { RETROK_KP_DIVIDE,  KBD_NUMDIV   , "kp_divide"},
    { RETROK_KP_MINUS,   KBD_NUMMINUS , "kp_minus"},
    { RETROK_KP_ENTER,   KBD_NUMCOMMA , "kp_comma"},
-   { RETROK_KP_PERIOD,  KBD_NUMDOT   , "kp_period"}, // KP_PERIOD seem unreachable from RA host keyboard under Linux (KEY_KPDOT == 83)?
+   { RETROK_KP_PERIOD,  KBD_NUMDOT   , "kp_period"}, /* KP_PERIOD seem unreachable from RA host keyboard under Linux (KEY_KPDOT == 83)? */
    { RETROK_BACKQUOTE,  '`'          , "backquote"},
    { RETROK_MINUS,      '-'          , "minus"},
    { RETROK_EQUALS,     '='          , "equals"},
@@ -250,16 +251,16 @@ keymap_t keymap[] = // only need to map the 88 basic keys; not SHIFTed ones
 int joystate;
 #define JOY_SET(K, port) joystate |= K << (8 * port)
 
-keymap_t keybemu0_map[] = // Joystick + emulated keyboard
+keymap_t keybemu0_map[] = /* Joystick + emulated keyboard */
 {
-// first 6: joystick
+/* first 6: joystick */
 { RETRO_DEVICE_ID_JOYPAD_UP,       JST_UP },
 { RETRO_DEVICE_ID_JOYPAD_DOWN,   JST_DOWN },
 { RETRO_DEVICE_ID_JOYPAD_LEFT,   JST_LEFT },
 { RETRO_DEVICE_ID_JOYPAD_RIGHT, JST_RIGHT },
 { RETRO_DEVICE_ID_JOYPAD_A,     JST_FIREA },
 { RETRO_DEVICE_ID_JOYPAD_B,     JST_FIREB },
-// rest: keyboard
+/* rest: keyboard */
 { RETRO_DEVICE_ID_JOYPAD_X,        KBD_F3 },
 { RETRO_DEVICE_ID_JOYPAD_Y,     KBD_SPACE },
 { RETRO_DEVICE_ID_JOYPAD_START,    KBD_F1 },
@@ -272,7 +273,7 @@ keymap_t keybemu0_map[] = // Joystick + emulated keyboard
 { RETRO_DEVICE_ID_JOYPAD_R3,   KBD_ESCAPE },
 };
 
-keymap_t keybemu1_map[] = // Emulated keyboard with a fixed mapping
+keymap_t keybemu1_map[] = /* Emulated keyboard with a fixed mapping */
 {
 { RETRO_DEVICE_ID_JOYPAD_UP,       KBD_UP },
 { RETRO_DEVICE_ID_JOYPAD_DOWN,   KBD_DOWN },
@@ -292,7 +293,7 @@ keymap_t keybemu1_map[] = // Emulated keyboard with a fixed mapping
 { RETRO_DEVICE_ID_JOYPAD_R3,   KBD_ESCAPE },
 };
 
-keymap_t keybemu2_map[] = // Custom keyboard; all keyboard keys are possible
+keymap_t keybemu2_map[] = /* Custom keyboard; all keyboard keys are possible */
 {
 { RETRO_DEVICE_ID_JOYPAD_UP,       KBD_UP },
 { RETRO_DEVICE_ID_JOYPAD_DOWN,   KBD_DOWN },
@@ -312,7 +313,7 @@ keymap_t keybemu2_map[] = // Custom keyboard; all keyboard keys are possible
 { RETRO_DEVICE_ID_JOYPAD_R3,   KBD_ESCAPE },
 };
 
-keymap_t joymap[] = // MSX joystick
+keymap_t joymap[] = /* MSX joystick */
 {
 { RETRO_DEVICE_ID_JOYPAD_UP,       JST_UP },
 { RETRO_DEVICE_ID_JOYPAD_DOWN,   JST_DOWN },
@@ -505,7 +506,7 @@ static void flush_disk(void)
    case FLUSH_ON_CLOSE:
    case FLUSH_IMMEDIATE:
       if ((R=SaveFDI(&FDD[0],DSKName_buffer,FMT_MSXDSK))!=FDI_SAVE_OK && log_cb) { }
-      FDD[0].Dirty = 0; // set to false anyway to prevent spamming
+      FDD[0].Dirty = 0; /* set to false anyway to prevent spamming */
       break;
 
    case FLUSH_TO_SRAM:
@@ -527,7 +528,7 @@ static void flush_disk(void)
          }
          sram_disk_ptr = &sram_content[3 + MAXDISKS + (R * (1 + 720 * 1024)) + 1];
       }
-      // initial save, i.e., non-existent .dsk image, _will_ go to disk
+      /* initial save, i.e., non-existent .dsk image, _will_ go to disk */
       if ((R=SaveFDI(&FDD[0],DSKName_buffer,filestream_exists(DSKName_buffer)?FMT_MEMORY:FMT_MSXDSK))!=FDI_SAVE_OK && log_cb) { }
       FDD[0].Dirty = 0;
       break;
@@ -624,13 +625,46 @@ static bool add_image_index(void)
    return true;
 }
 
+static void remove_image_index(unsigned index)
+{
+   unsigned i;
+
+   num_disk_images--;
+   memmove(disk_paths[index], disk_paths[index + 1],
+         (num_disk_images - index) * sizeof(disk_paths[0]));
+   if (disk_index > index)
+      disk_index--;
+
+   if (sram_content)
+   {
+      sram_content[1] = num_disk_images;
+      for (i = 0; i < sram_content[2]; i++)
+      {
+         if (sram_content[3 + i] == index)
+            sram_content[3 + i] = 0xFF;
+         else if (sram_content[3 + i] > index && sram_content[3 + i] != 0xFF)
+            sram_content[3 + i]--;
+      }
+   }
+}
+
 static bool replace_image_index(unsigned index, const struct retro_game_info *info)
 {
-   char *dot = strrchr(info->path, '.');
+   const char *dot;
+
+   if (index >= num_disk_images)
+      return false;
+   if (!info || !info->path)
+   {
+      remove_image_index(index);
+      return true;
+   }
+
+   dot = strrchr(info->path, '.');
    if (!dot || strcasecmp(dot, ".dsk"))
       return false; /* can't swap a cart or tape into a disk slot */
 
-   strcpy(disk_paths[index], info->path);
+   strlcpy(disk_paths[index], info->path, sizeof(disk_paths[index]));
    return true;
 }
 
@@ -823,7 +857,6 @@ static void check_variables(void)
    int OldMode      = Mode;
    int OldRAMPages  = RAMPages;
    int OldVRAMPages = VRAMPages;
-   bool reset_sfx = false;
    struct retro_variable var;
    int ModeRAM = 0;
    int ModeVRAM = 0;
@@ -1105,19 +1138,19 @@ static void setup_tape_autotype(void)
 {
    switch (tape_type)
    {
-   case ASCII_TAPE: // LOAD"CAS:",R
+   case ASCII_TAPE: /* LOAD"CAS:",R */
       if(MODEL(MSX_MSX2P))
          strcpy(AutoType_buffer, "\05l\05o\05a\05d\05""2\05c\05a\05s'\01\05""2,\01\05r\x0d\01");
       else
          strcpy(AutoType_buffer, "\05l\05o\05a\05d\05'\05c\05a\05s\05:\05',\01\05r\x0d\01");
       break;
-   case BINARY_TAPE: // BLOAD"CAS:",R
+   case BINARY_TAPE: /* BLOAD"CAS:",R */
       if(MODEL(MSX_MSX2P))
          strcpy(AutoType_buffer, "\05b\05l\05o\05a\05d\05""2\05c\05a\05s'\01\05""2,\01\05r\x0d\01");
       else
          strcpy(AutoType_buffer, "\05b\05l\05o\05a\05d\05'\05c\05a\05s\05:\05',\01\05r\x0d\01");
       break;
-   case BASIC_TAPE: // CLOAD <enter> RUN
+   case BASIC_TAPE: /* CLOAD <enter> RUN */
       strcpy(AutoType_buffer, "\05c\05l\05o\05a\05d\x0d\01\05r\05u\05n\x0d\01");
       break;
    }
@@ -1184,7 +1217,7 @@ static size_t filesize(const char* FileName)
 static void handle_tape_autotype(void)
 {
    if (frame_number < BOOT_FRAME_COUNT && autotype)
-      KBD_SET(KBD_SHIFT); // press shift during boot to skip loading DiskROM. Most tape games need the extra memory.
+      KBD_SET(KBD_SHIFT); /* press shift during boot to skip loading DiskROM. Most tape games need the extra memory. */
    else if (frame_number > BOOT_FRAME_COUNT && (frame_number & 3) == 0 && autotype && *autotype)
    {
       KBD_SET(*autotype);
@@ -1214,8 +1247,8 @@ RETRO_CALLCONV void keyboard_event(bool down, unsigned keycode, uint32_t charact
       case RETROK_F7:
          if (MCFCount > 0)
          {
-            // cycle through MCF cheats
-            current_cheat=(++current_cheat)%(MCFCount+1);
+            /* cycle through MCF cheats */
+            current_cheat=(current_cheat+1)%(MCFCount+1);
             if (current_cheat==0)
             {
                Cheats(CHTS_OFF);
@@ -1231,7 +1264,7 @@ RETRO_CALLCONV void keyboard_event(bool down, unsigned keycode, uint32_t charact
                show_message(msg, fps);
             }
          }
-         else // just toggle CHT cheats on/off all at once
+         else /* just toggle CHT cheats on/off all at once */
             Cheats(!Cheats(CHTS_QUERY));
          break;
 
@@ -1259,6 +1292,16 @@ RETRO_CALLCONV void keyboard_event(bool down, unsigned keycode, uint32_t charact
 }
 
 
+/* Give up on loading content */
+static bool load_failed(void)
+{
+   free(image_buffer);
+   image_buffer    = NULL;
+   num_disk_images = 0;
+   cleanup_sram();
+   return false;
+}
+
 bool retro_load_game(const struct retro_game_info *info)
 {
    int i;
@@ -1283,6 +1326,15 @@ bool retro_load_game(const struct retro_game_info *info)
 
    environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &ProgDir);
 
+   /* Nothing stays of the previous content */
+   ROMName[0]       = "CARTA.ROM";
+   DSKName[0]       = "DRIVEA.DSK";
+   CasName          = "DEFAULT.CAS";
+   require_disk_rom = false;
+   PaletteFrozen    = false;
+   autotype         = NULL;
+   frame_number     = 0;
+
    if (info) extract_directory(base_dir, info->path, sizeof(base_dir));
    disk_index = 0;
    num_disk_images = 0;
@@ -1296,10 +1348,10 @@ bool retro_load_game(const struct retro_game_info *info)
 
    switch (fmsx_log_level)
    {
-   case RETRO_LOG_INFO: // fMSX information logged
-   case RETRO_LOG_DEBUG: // fMSX debug details logged
-   case -1: // same as RETRO_LOG_DEBUG but also log unknown I/O ports (spams a lot..)
-   case RETRO_LOG_WARN: // only RetroArch/libretro-related messages; no fMSX-specifics
+   case RETRO_LOG_INFO: /* fMSX information logged */
+   case RETRO_LOG_DEBUG: /* fMSX debug details logged */
+   case -1: /* same as RETRO_LOG_DEBUG but also log unknown I/O ports (spams a lot..) */
+   case RETRO_LOG_WARN: /* only RetroArch/libretro-related messages; no fMSX-specifics */
    default:
       break;
    }
@@ -1336,7 +1388,7 @@ bool retro_load_game(const struct retro_game_info *info)
       else if (dot && !strcasecmp(dot, ".m3u"))
       {
          if (!read_m3u(info->path))
-            return false;
+            return load_failed();
          /* StartMSX() inserts it */
          strcpy(DSKName_buffer, disk_paths[0]);
          DSKName[0] = DSKName_buffer;
@@ -1347,14 +1399,14 @@ bool retro_load_game(const struct retro_game_info *info)
 
          if (disk_flush==FLUSH_TO_SRAM)
          {
-            // format:
-            // Byte 0: 0xA5
-            // Byte 1: total images
-            // Byte 2: # patched disk images
-            // Byte 3..34(==3+MAXDISKS-1): index of patched image
-            // repeat MAXDISKS times:
-            // Byte 35: 0xA5
-            // Byte 36..36+720KiB-1: first patched image
+            /* format: */
+            /* Byte 0: 0xA5 */
+            /* Byte 1: total images */
+            /* Byte 2: # patched disk images */
+            /* Byte 3..34(==3+MAXDISKS-1): index of patched image */
+            /* repeat MAXDISKS times: */
+            /* Byte 35: 0xA5 */
+            /* Byte 36..36+720KiB-1: first patched image */
             sram_size = 3 + MAXDISKS + (MAXDISKS * (1 + 720 * 1024));
             sram_content = malloc(sram_size);
             memset(sram_content, 0, sram_size);
@@ -1381,7 +1433,7 @@ bool retro_load_game(const struct retro_game_info *info)
    for(i = 0; i < 80; i++)
       SetColor(i, 0, 0, 0);
 
-   // setup fixed SCREEN 8 palette: RGB332
+   /* setup fixed SCREEN 8 palette: RGB332 */
    for(i = 0; i < 256; i++)
       BPal[i]=PIXEL(((i>>2)&0x07)*255/7,((i>>5)&0x07)*255/7,(i&0x03)*255/3);
    InitYJK();
@@ -1392,9 +1444,7 @@ bool retro_load_game(const struct retro_game_info *info)
    if (!StartMSX(Mode,RAMPages,VRAMPages))
    {
       TrashMSX();
-      free(image_buffer);
-      image_buffer = NULL;
-      return false;
+      return load_failed();
    }
    if (!have_image && phantom_disk)
    {
@@ -1410,7 +1460,7 @@ bool retro_load_game(const struct retro_game_info *info)
    setup_tape_autotype();
    running = true;
 
-   // retro_get_memory_size/data not yet invoked at this point
+   /* retro_get_memory_size/data not yet invoked at this point */
    return true;
 }
 
@@ -1447,16 +1497,16 @@ unsigned int Mouse(uint8_t N)
 
 static void PutImage(void)
 {
-#ifndef PSP
+#ifdef PSP
+   static unsigned int __attribute__((aligned(16))) d_list[32];
+   void* const texture_vram_p = (void*) (0x44200000 - (640 * 480)); /* max VRAM address - frame size */
+#else
    int row;
 #endif
 
    set_image_buffer_size(ScrMode);
 
 #ifdef PSP
-   static unsigned int __attribute__((aligned(16))) d_list[32];
-   void* const texture_vram_p = (void*) (0x44200000 - (640 * 480)); // max VRAM address - frame size
-
    sceKernelDcacheWritebackAll();
    sceGuStart(GU_DIRECT, d_list);
    sceGuCopyImage(GU_PSM_5650, 0, 0, image_buffer_width, image_buffer_height, FRAME_PITCH, image_buffer, 0, 0, image_buffer_width, texture_vram_p);
@@ -1504,22 +1554,50 @@ void retro_reset(void)
 
 size_t retro_serialize_size(void)
 {
-   // max 5MiB: 1778B hardware state, <=4MiB RAM, <=192KiB VRAM
-   // Zipped that will be just a few KiB.
+   /* max 5MiB: 1778B hardware state, <=4MiB RAM, <=192KiB VRAM */
+   /* Zipped that will be just a few KiB. */
    return 0x500000;
 }
 
+/* What a state holds after the machine: the frame number, which picks the page
+ * of alternating screens, and how far the tape command is typed (-1: none) */
+static const uint8_t frame_tag[4] = { 'F','R','M','1' };
+
 bool retro_serialize(void *data, size_t size)
 {
-   if (!SaveState(data, size))
+   int32_t frame[2];
+   unsigned used = SaveState((unsigned char*)data, size);
+   uint8_t *tail = (uint8_t*)data + used;
+
+   if (!used || used + sizeof(frame_tag) + sizeof(frame) > size)
       return false;
+
+   frame[0] = frame_number;
+   frame[1] = autotype ? autotype - AutoType_buffer : -1;
+   memcpy(tail, frame_tag, sizeof(frame_tag));
+   memcpy(tail + sizeof(frame_tag), frame, sizeof(frame));
    return true;
 }
 
 bool retro_unserialize(const void *data, size_t size)
 {
-   if (LoadState((unsigned char*)data, size) == 0)
+   int32_t frame[2];
+   unsigned used       = LoadState((unsigned char*)data, size);
+   const uint8_t *tail = (const uint8_t*)data + used;
+
+   if (!used)
       return false;
+
+   if (used + sizeof(frame_tag) + sizeof(frame) <= size
+         && !memcmp(tail, frame_tag, sizeof(frame_tag)))
+   {
+      memcpy(frame, tail + sizeof(frame_tag), sizeof(frame));
+      frame_number = frame[0];
+      autotype     = NULL;
+      if (tape_type != NO_TAPE && frame[1] >= 0
+            && (size_t)frame[1] <= strlen(AutoType_buffer))
+         autotype  = AutoType_buffer + frame[1];
+   }
    return true;
 }
 
@@ -1528,10 +1606,9 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code) {}
 
 void retro_unload_game(void)
 {
-   // when this is invoked, data is already saved to .rtc/.srm
+   /* when this is invoked, data is already saved to .rtc/.srm */
    running = false;
-   if (image_buffer)
-      free(image_buffer);
+   free(image_buffer);
 
    image_buffer = NULL;
    image_buffer_width = 0;
@@ -1577,7 +1654,7 @@ size_t retro_get_memory_size(unsigned id)
       if (require_disk_rom && sram_save_phase && disk_flush==FLUSH_TO_SRAM) {
          flush_disk();
          if (sram_content[0] != SRAM_HEADER) {
-            // no changes to save
+            /* no changes to save */
             cleanup_sram();
          }
          if (num_disk_images > 0)
@@ -1586,8 +1663,8 @@ size_t retro_get_memory_size(unsigned id)
       size = sram_size;
       break;
    case RETRO_MEMORY_RTC:
-      // disable loading/saving fMSX CMOS.ROM, and detect changes before enabling this
-      //size = sizeof(RTC);
+      /* disable loading/saving fMSX CMOS.ROM, and detect changes before enabling this */
+      /* size = sizeof(RTC); */
       break;
    case RETRO_MEMORY_SYSTEM_RAM:
       size = RAMPages*0x4000;
@@ -1716,9 +1793,16 @@ void retro_run(void)
          && updated)
       check_variables();
 
+   if (fps != reported_fps)
+   {
+      struct retro_system_av_info info;
+      retro_get_system_av_info(&info);
+      environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info);
+   }
+
    if (require_disk_rom && !sram_save_phase && disk_flush==FLUSH_TO_SRAM)
    {
-      // disk is immediately loaded in retro_load_game() but RetroArch reads SRAM later. So we have to patch now.
+      /* disk is immediately loaded in retro_load_game() but RetroArch reads SRAM later. So we have to patch now. */
       patch_disk();
       sram_save_phase=true;
    }
@@ -1796,7 +1880,7 @@ void retro_run(void)
    RenderAndPlayAudio(SND_RATE / fps);
    PutImage();
 
-   // debounce 1s before flushing to .DSK or SRAM memory
+   /* debounce 1s before flushing to .DSK or SRAM memory */
    if((disk_flush==FLUSH_IMMEDIATE||disk_flush==FLUSH_TO_SRAM) && FDD[0].Dirty && ++FDD[0].Dirty >= fps)
       flush_disk();
 
@@ -1818,18 +1902,19 @@ void retro_get_system_info(struct retro_system_info *info)
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
-   info->geometry.base_width   = image_buffer_width;
-   info->geometry.base_height  = image_buffer_height;
-   info->geometry.max_width    = 640;
-   info->geometry.max_height   = 480;
+   /* The size on screen is the same in every mode */
+   info->geometry.base_width   = WIDTH;
+   info->geometry.base_height  = HEIGHT;
+   info->geometry.max_width    = FRAME_PITCH;
+   info->geometry.max_height   = FRAME_ROWS;
    info->geometry.aspect_ratio = 0;
    info->timing.fps            = fps;
    info->timing.sample_rate    = SND_RATE;
+   reported_fps                = fps;
 }
 
 void retro_init(void)
 {
-   int i;
    struct retro_log_callback log;
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))

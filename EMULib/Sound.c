@@ -23,9 +23,6 @@
 #include <unistd.h>
 #endif
 
-typedef unsigned char byte;
-typedef unsigned short word;
-
 static struct
 {
   int Type;                       /* Channel type (SND_*)             */
@@ -145,8 +142,6 @@ void SetNoise(int Seed,int OUTBit,int XORBit)
 /*************************************************************/
 void SetWave(int Channel,const signed char *Data,int Length,int Rate)
 {
-  unsigned int J;
-
   /* Channel and waveform length have to be valid */
   if((Channel<0)||(Channel>=SND_CHANNELS)||(Length<=0)) return;
 
@@ -157,6 +152,76 @@ void SetWave(int Channel,const signed char *Data,int Length,int Rate)
   WaveCH[Channel].Pos    = Length? WaveCH[Channel].Pos%Length:0;
   WaveCH[Channel].Count  = 0;
   WaveCH[Channel].Data   = Data;
+}
+
+/** SaveSound() **********************************************/
+/** Save the state of all channels to a buffer. Returns the **/
+/** size used, or 0 if it does not fit.                     **/
+/*************************************************************/
+#define CHANNEL_STATE 7
+#define SOUND_STATE   (SND_CHANNELS*CHANNEL_STATE+1)
+
+unsigned int SaveSound(uint8_t *Buf,unsigned int MaxSize)
+{
+  int32_t State[SOUND_STATE],*S;
+  int J;
+
+  if(sizeof(State)>MaxSize) return(0);
+
+  for(J=0,S=State;J<SND_CHANNELS;++J)
+  {
+    *S++ = WaveCH[J].Type;
+    *S++ = WaveCH[J].Freq;
+    *S++ = WaveCH[J].Volume;
+    *S++ = WaveCH[J].Length;
+    *S++ = WaveCH[J].Rate;
+    *S++ = WaveCH[J].Pos;
+    *S++ = WaveCH[J].Count;
+  }
+  *S = NoiseGen;
+
+  memcpy(Buf,State,sizeof(State));
+  return(sizeof(State));
+}
+
+/** LoadSound() **********************************************/
+/** Restore a SaveSound() buffer. Channels from FirstWave   **/
+/** on may play Waves of Length samples, which follow each  **/
+/** other in channel order. Returns the size read, or 0     **/
+/** (nothing changed) if the buffer is short.               **/
+/*************************************************************/
+unsigned int LoadSound(const uint8_t *Buf,unsigned int MaxSize,
+                       const signed char *Waves,int Length,
+                       int FirstWave,int NumWaves)
+{
+  int32_t State[SOUND_STATE];
+  const int32_t *S;
+  int J;
+
+  if(sizeof(State)>MaxSize) return(0);
+  memcpy(State,Buf,sizeof(State));
+
+  for(J=0,S=State;J<SND_CHANNELS;++J,S+=CHANNEL_STATE)
+  {
+    WaveCH[J].Type   = S[0];
+    WaveCH[J].Freq   = S[1]<0? 0:S[1];
+    WaveCH[J].Volume = S[2]<0? 0:S[2]>255? 255:S[2];
+    WaveCH[J].Length = 0;
+    WaveCH[J].Rate   = S[4]<0? 0:S[4];
+    WaveCH[J].Pos    = 0;
+    WaveCH[J].Count  = S[6]<0? 0:S[6];
+    if(S[0]==SND_WAVE)
+    {
+      /* Without a waveform there is nothing to play */
+      if((S[3]!=Length)||(J<FirstWave)||(J>=FirstWave+NumWaves)) continue;
+      WaveCH[J].Data   = Waves+(J-FirstWave)*Length;
+      WaveCH[J].Length = Length;
+      WaveCH[J].Pos    = (S[5]<0)||(S[5]>=Length)? 0:S[5];
+    }
+  }
+  NoiseGen = *S;
+
+  return(sizeof(State));
 }
 
 /** InitSound() **********************************************/
@@ -397,7 +462,7 @@ unsigned int RenderAndPlayAudio(unsigned int Samples)
   }
   I = WriteAudio((const int16_t *)Buf,Samples);
 
-  // move last sample to beginning (for linear resampler) and signal a buffer refill
+  /* move last sample to beginning (for linear resampler) and signal a buffer refill */
   if (OPLL_NukeYKT.sample_write_index>0)
     OPLL_NukeYKT.samples[0]=OPLL_NukeYKT.samples[OPLL_NukeYKT.sample_write_index-1];
   OPLL_NukeYKT.sample_write_index=1;

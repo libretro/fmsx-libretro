@@ -17,7 +17,7 @@
 #include <sys/stat.h>
 
 #if defined(_WIN32) || defined(__PS3__)
-    // Copied from linux libc sys/stat.h:
+    /* Copied from linux libc sys/stat.h: */
     #define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
 #endif
 
@@ -481,7 +481,7 @@ const uint8_t *DSKSave(const char *Name,const uint8_t *Dsk)
         /* Read and dump file */
         if((P = malloc(DSKFileSize(Dsk,J))))
         {
-          if((K = DSKRead(Dsk,J,P,DSKFileSize(Dsk,J))))
+          if((K = DSKRead(Dsk,J,(uint8_t *)P,DSKFileSize(Dsk,J))))
             if((F = rfopen((const char*)Path,"wb"))) { rfwrite(P,1,K,F); rfclose(F); }      
           free(P);
         }

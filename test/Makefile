@@ -1,4 +1,4 @@
-# Savestate and frame output regression test: "make check" builds the core's sources into a
+# Savestate and frontend interface regression test: "make check" builds the core's sources into a
 # test program and runs it. Works on Linux and on Windows (MSYS2 MINGW64).
 CC       ?= gcc
 CORE_DIR := ..
@@ -29,6 +29,6 @@ check: $(TARGET)
 	./$(TARGET)
 
 clean:
-	rm -f $(TARGET) MSX2.ROM MSX2EXT.ROM
+	rm -f $(TARGET) MSX2.ROM MSX2EXT.ROM test.rom test.cas
 
 .PHONY: all check clean

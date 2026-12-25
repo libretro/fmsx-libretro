@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define AUDIO_BUFFER_SIZE 1024 // .78 frames at 60Hz, .94 frames at 50Hz
+#define AUDIO_BUFFER_SIZE 1024 /* .78 frames at 60Hz, .94 frames at 50Hz */
 
                                /* SetSound() arguments:      */
 #define SND_MELODIC     0      /* Melodic sound (default)    */
@@ -76,6 +76,22 @@ void SetNoise(int Seed,int OUTBit,int XORBit);
 /** own playback rate.                                      **/
 /*************************************************************/
 void SetWave(int Channel,const signed char *Data,int Length,int Rate);
+
+/** SaveSound() **********************************************/
+/** Save the state of all channels to a buffer. Returns the **/
+/** size used, or 0 if it does not fit.                     **/
+/*************************************************************/
+unsigned int SaveSound(uint8_t *Buf,unsigned int MaxSize);
+
+/** LoadSound() **********************************************/
+/** Restore a SaveSound() buffer. Channels from FirstWave   **/
+/** on may play Waves of Length samples, which follow each  **/
+/** other in channel order. Returns the size read, or 0     **/
+/** (nothing changed) if the buffer is short.               **/
+/*************************************************************/
+unsigned int LoadSound(const uint8_t *Buf,unsigned int MaxSize,
+                       const signed char *Waves,int Length,
+                       int FirstWave,int NumWaves);
 
 #ifdef __cplusplus
 }

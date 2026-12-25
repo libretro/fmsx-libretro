@@ -33,14 +33,14 @@ typedef unsigned char byte;
  * = just over 991; 3 samples short. Let's just say fMSX is not cycle-accurate...
  */
 
-// duplicated from MSX.h due to cyclic include
+/* duplicated from MSX.h due to cyclic include */
 #define HPERIOD      1368
 #define VPERIOD_PAL  (HPERIOD*313)
 #define CPU_V313     (VPERIOD_PAL/6)
 
 #define CYCLE_COUNT 18
 #define Z80_CYCLES_PER_SAMPLE (4*CYCLE_COUNT)
-#define NUM_SAMPLES_PER_FRAME (1 + (CPU_V313 / Z80_CYCLES_PER_SAMPLE)) // 992 at 50Hz; 60Hz uses ~830 samples per frame
+#define NUM_SAMPLES_PER_FRAME (1 + (CPU_V313 / Z80_CYCLES_PER_SAMPLE)) /* 992 at 50Hz; 60Hz uses ~830 samples per frame */
 
 typedef struct
 {
@@ -51,7 +51,7 @@ typedef struct
 typedef struct
 {
   opll_t opll;
-  int16_t samples[NUM_SAMPLES_PER_FRAME+2]; // 1 'frame' of 20ms (50Hz) at 49,7kHz. +2 for resampler; first and last index.
+  int16_t samples[NUM_SAMPLES_PER_FRAME+2]; /* 1 'frame' of 20ms (50Hz) at 49,7kHz. +2 for resampler; first and last index. */
   unsigned int sample_write_index;
   uint32_t ticksPending;
   Write writes[MAX_WRITES];

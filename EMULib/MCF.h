@@ -18,10 +18,10 @@
 /*************************************************************/
 typedef struct
 {
-  unsigned int Addr;   // Address to apply cheat to
-  unsigned int Data;   // Data to write to Addr
-  unsigned char Size;  // Size of Data in bytes (1/2/4)
-  char Note[116];      // Description of the cheat
+  unsigned int Addr;   /* Address to apply cheat to */
+  unsigned int Data;   /* Data to write to Addr */
+  unsigned char Size;  /* Size of Data in bytes (1/2/4) */
+  char Note[116];      /* Description of the cheat */
 } MCFEntry;
 
 /** LoadFileMCF() ********************************************/

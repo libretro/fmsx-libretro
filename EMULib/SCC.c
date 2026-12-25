@@ -29,8 +29,9 @@ void ResetSCC(SCC *D,int First)
   /* Set instruments, frequencies, volumes */
   for(J=0;J<SCC_CHANNELS;J++)
   {
-    SetSound(0+First,SND_MELODIC);
+    SetSound(J+First,SND_MELODIC);
     D->Freq[J]=D->Volume[J]=0;
+    Sound(J+First,0,0);
   }
 
   D->First    = First;
@@ -99,7 +100,7 @@ void WriteSCCP(SCC *D,uint8_t R,uint8_t V)
     R&=0x0F;
     switch(R)
     {
-      // set frequency
+      /* set frequency */
       case 0: case 1: case 2: case 3: case 4:
       case 5: case 6: case 7: case 8: case 9:
         /* Exit if the channel is silenced */
@@ -116,7 +117,7 @@ void WriteSCCP(SCC *D,uint8_t R,uint8_t V)
         D->Changed|=1<<R;
         break;
 
-      // set volume
+      /* set volume */
       case 10: case 11: case 12: case 13: case 14:
         /* Compute channel number */
         R-=10;
@@ -126,7 +127,7 @@ void WriteSCCP(SCC *D,uint8_t R,uint8_t V)
         D->Changed|=(1<<R)&I;
         break;
 
-      // on/off bitmask
+      /* on/off bitmask */
       case 15:
         /* Find changed channels */
         R=(V^I)&0x1F;

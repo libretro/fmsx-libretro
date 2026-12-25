@@ -1,4 +1,4 @@
-/* Savestate and frame output regression test.
+/* Savestate and frontend interface regression test.
  *
  * Boots a small Z80 program, generated below, in place of the system ROM. It
  * keeps one V9938 command running at all times, counts VBlank flags and sums
@@ -18,6 +18,8 @@
 
 extern WD1793 FDC;
 extern YM2413_NukeYKT OPLL_NukeYKT;
+extern SCC SCChip;
+extern uint8_t *ROMData[];
 extern void VDPOut(uint8_t R, uint8_t V);
 
 #define LENT_PITCH 1200
@@ -27,6 +29,7 @@ enum
 {
    KIND_COMMAND = 0,
    KIND_TEXT,  /* 80 column text with blinking, where commands do nothing */
+   KIND_FLIP,  /* pages alternate with the frame number */
    KIND_DISK   /* reads sectors from the disk instead */
 };
 
@@ -44,6 +47,7 @@ static const command_t commands[] =
    { "LMMM", 0x90, 0, KIND_COMMAND }, { "LMCM", 0xA0, 2, KIND_COMMAND }, { "LMMC", 0xB0, 1, KIND_COMMAND },
    { "HMMV", 0xC0, 0, KIND_COMMAND }, { "HMMM", 0xD0, 0, KIND_COMMAND }, { "YMMM", 0xE0, 0, KIND_COMMAND },
    { "HMMC", 0xF0, 1, KIND_COMMAND }, { "text", 0xC0, 0, KIND_TEXT },
+   { "flip", 0xC0, 0, KIND_FLIP },
    { "disk", 0x90, 0, KIND_DISK }
 };
 #define COMMANDS (sizeof(commands) / sizeof(commands[0]))
@@ -55,7 +59,10 @@ static unsigned long hash;
 static unsigned frames;
 static int lend;
 static int option_changed;
-static const char *ram_pages, *ym2413_core, *hires;
+static const char *ram_pages, *ym2413_core, *hires, *video_mode;
+static struct retro_system_av_info av_info;
+static unsigned av_info_calls, samples;
+static int peak;
 static unsigned char lent[LENT_PITCH * LENT_ROWS];
 static int failures;
 
@@ -112,10 +119,13 @@ static int build_rom(const command_t *c)
       0x00, 0xAD
    };
    unsigned start, wait;
+   int flip = c->kind == KIND_FLIP ? 0x04 : 0;
 
    memset(rom, 0, sizeof(rom));
    memcpy(rom + 0x200, c->kind == KIND_TEXT ? text : init, sizeof(init));
    memcpy(rom + 0x300, args, sizeof(args));
+   if (c->kind == KIND_FLIP)
+      rom[0x204] = 0x3F; /* show page 1 */
    rom[0x300 + sizeof(args)]     = c->op;
    rom[0x300 + sizeof(args) + 1] = 0xAE;
 
@@ -129,8 +139,8 @@ static int build_rom(const command_t *c)
    start = pc;
    emit(6, 0x3E, 14, 0xD3, 0xA0, 0xDB, 0xA2);       /* A = joystick  */
    emit(4, 0xE6, 0x20, 0x28, 0x04);                 /* trigger B?    */
-   emit(4, 0x3E, 0x00, 0x18, 0x02);                 /* no: 192 lines */
-   emit(2, 0x3E, 0x80);                             /* yes: 212      */
+   emit(4, 0x3E, flip, 0x18, 0x02);                 /* no: 192 lines */
+   emit(2, 0x3E, 0x80 | flip);                             /* yes: 212      */
    emit_vdp(9);
    emit(4, 0xD9, 0x14, 0x7A, 0xD9);                 /* A = commands  */
    emit_vdp(12);
@@ -206,7 +216,15 @@ static bool environment(unsigned cmd, void *data)
          var->value = ym2413_core;
       else if (!strcmp(var->key, "fmsx_hires"))
          var->value = hires;
+      else if (!strcmp(var->key, "fmsx_video_mode"))
+         var->value = video_mode;
       return var->value != NULL;
+   }
+   if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO)
+   {
+      av_info = *(const struct retro_system_av_info*)data;
+      av_info_calls++;
+      return true;
    }
    if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE)
    {
@@ -245,7 +263,17 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
          }
 }
 
-static size_t audio_batch(const int16_t *data, size_t n) { return n; }
+static size_t audio_batch(const int16_t *data, size_t n)
+{
+   size_t i;
+
+   mix(data, n * 2 * sizeof(*data));
+   samples += (unsigned)n;
+   for (i = 0; i < n * 2; i++)
+      if (abs(data[i]) > peak)
+         peak = abs(data[i]);
+   return n;
+}
 static void audio(int16_t l, int16_t r) { }
 static void poll(void) { }
 
@@ -270,6 +298,41 @@ static void seed_vram(void)
    size_t i, size      = retro_get_memory_size(RETRO_MEMORY_VIDEO_RAM);
    for (i = 0; i < size; i++)
       vram[i] = (unsigned char)((i * 2654435761UL) >> 13) & 0x77;
+}
+
+/* Tones, noise and an envelope, FM and waveforms on every channel */
+static void start_sound(void)
+{
+   static const unsigned char psg[14] =
+   {
+      0x35, 0x01, 0x4B, 0x02, 0x17, 0x03, 0x0B, 0xA0, 0x0F, 0x0C, 0x10,
+      0x40, 0x03, 0x0E
+   };
+   int i;
+
+   for (i = 0; i < 14; i++)
+   {
+      OutZ80(0xA0, (unsigned char)i);
+      OutZ80(0xA1, psg[i]);
+   }
+   for (i = 0; i < 9; i++)
+   {
+      OutZ80(0x7C, (unsigned char)(0x30 + i));
+      OutZ80(0x7D, 0x14);
+      OutZ80(0x7C, (unsigned char)(0x10 + i));
+      OutZ80(0x7D, (unsigned char)(0x51 + 13 * i));
+      OutZ80(0x7C, (unsigned char)(0x20 + i));
+      OutZ80(0x7D, 0x18);
+   }
+   for (i = 0; i < 128; i++)
+      WriteSCC(&SCChip, (unsigned char)i, (unsigned char)(i * 37));
+   for (i = 0; i < 5; i++)
+   {
+      WriteSCC(&SCChip, (unsigned char)(0x80 + 2 * i), (unsigned char)(0x33 + 41 * i));
+      WriteSCC(&SCChip, (unsigned char)(0x81 + 2 * i), 1);
+      WriteSCC(&SCChip, (unsigned char)(0x8A + i), 0x0F);
+   }
+   WriteSCC(&SCChip, 0x8F, 0x1F);
 }
 
 /* Everything the next frames show and leave in VRAM */
@@ -311,7 +374,11 @@ static void test(const command_t *c, unsigned char *state, size_t size)
    }
    retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
    seed_vram();
+   start_sound();
    run(10, 0);
+   peak = 0;
+   run(1, 0);
+   check(c, "no sound to test with", peak != 0);
 
    for (point = 0; point < 8; point++)
    {
@@ -340,10 +407,10 @@ static void test(const command_t *c, unsigned char *state, size_t size)
       check(c, "replay differs after a reset", play() == expected);
 
       /* A state without the tail: the program must not wait for ever */
-      for (i = (int)used - 4; i > (int)used - 256; i--)
+      for (i = (int)used - 4; i > (int)used - 4096; i--)
          if (!memcmp(state + i, STATE_TAIL_TAG, 4))
             break;
-      if (i > (int)used - 256)
+      if (i > (int)used - 4096)
       {
          memset(state + i, 0, used - i);
          retro_unserialize(state, size);
@@ -357,9 +424,12 @@ static void test(const command_t *c, unsigned char *state, size_t size)
    }
    check(c, "no command was running at any save", busy || c->kind == KIND_TEXT);
 
-   /* A reset stops the command: the program has not started another yet */
+   /* A reset stops the command and the sound: the program has not started
+    * another yet */
    retro_reset();
+   peak = 0;
    run(1, 0);
+   check(c, "sound plays on after a reset", peak == 0);
    for (i = 32; i < 47 && !VDP[i]; i++);
    check(c, "command runs on after a reset",
          i == 47 && !(VDPStatus[2] & 0x81) && !(FDC.R[0] & F_BUSY));
@@ -400,6 +470,67 @@ static void test_options(unsigned char *state, size_t size)
       check(&c, "save", retro_serialize(state, size));
    ram_pages = NULL;
    retro_unload_game();
+}
+
+/* The frontend is told when the frame rate changes, and nothing else */
+static void test_rate(void)
+{
+   static const command_t c = { "rate", 0xC0, 0, KIND_COMMAND };
+   struct retro_system_av_info info;
+
+   if (!build_rom(&c) || !retro_load_game(NULL))
+   {
+      check(&c, "setup", 0);
+      return;
+   }
+   retro_get_system_av_info(&info);
+   av_info_calls = 0;
+   run(3, 0);
+   check(&c, "told of no change", av_info_calls == 0);
+   video_mode     = "PAL";
+   option_changed = 1;
+   samples        = 0;
+   run(1, 0);
+   check(&c, "not told of 50 Hz", av_info_calls == 1 && av_info.timing.fps == 50.0);
+   check(&c, "not a 50 Hz frame of sound", samples == info.timing.sample_rate / 50);
+   check(&c, "size changed with the rate",
+         !memcmp(&av_info.geometry, &info.geometry, sizeof(info.geometry)));
+   run(3, 0);
+   check(&c, "told more than once", av_info_calls == 1);
+   video_mode = NULL;
+   retro_unload_game();
+}
+
+/* The machine starts without what the previous content plugged in */
+static void test_content(void)
+{
+   static const command_t c = { "content", 0xC0, 0, KIND_COMMAND };
+   static unsigned char cart[0x4000];
+   struct retro_game_info info;
+
+   memset(&info, 0, sizeof(info));
+   cart[0] = 'A';
+   cart[1] = 'B';
+   if (!build_rom(&c) || !write_file("test.rom", cart, sizeof(cart))
+         || !write_file("test.cas", cart, 0x100))
+   {
+      check(&c, "setup", 0);
+      return;
+   }
+   info.path = "test.rom";
+   if (retro_load_game(&info))
+   {
+      check(&c, "cartridge not loaded", ROMData[0] != NULL);
+      retro_unload_game();
+   }
+   info.path = "test.cas";
+   if (retro_load_game(&info))
+   {
+      check(&c, "cartridge of the previous content", ROMData[0] == NULL);
+      retro_unload_game();
+   }
+   remove("test.rom");
+   remove("test.cas");
 }
 
 /* A state is for any session: it holds no addresses of this one */
@@ -483,6 +614,8 @@ int main(void)
    test_options(state, size);
    test_opll(state, size);
    test_hires();
+   test_rate();
+   test_content();
    free(state);
    retro_deinit();
    remove("MSX2.ROM");

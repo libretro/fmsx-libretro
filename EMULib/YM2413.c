@@ -76,9 +76,9 @@ void Write2413(YM2413 *D,uint8_t R,uint8_t V)
   switch(R>>4)
   {
     case 0:
-      switch(C) // register 0-7 User Tone not supported by fMSX
+      switch(C) /* register 0-7 User Tone not supported by fMSX */
       {
-        case 0x0E: // drums - not supported by fMSX, except for muting ch.6-8
+        case 0x0E: /* drums - not supported by fMSX, except for muting ch.6-8 */
           if(V==D->R[R]) return;
           /* Keep all drums off when drum mode is off */
           if(!(V&0x20)) V&=0xE0;
@@ -95,7 +95,7 @@ void Write2413(YM2413 *D,uint8_t R,uint8_t V)
       }
       break;
 
-    case 1: // frequency LSB
+    case 1: /* frequency LSB */
       if((C>8)||(V==D->R[R])) return;
       if(!YM2413_DRUMS(D)||(C<6))
         if(D->R[R+0x10]&0x10)
@@ -112,7 +112,7 @@ void Write2413(YM2413 *D,uint8_t R,uint8_t V)
       /* Done */
       break;
 
-    case 2: // frequency MSB, octave, key on/off, sustain on/off (last 2 ignored)
+    case 2: /* frequency MSB, octave, key on/off, sustain on/off (last 2 ignored) */
       if(C>8) return;
       if(!YM2413_DRUMS(D)||(C<6))
       {
@@ -132,7 +132,7 @@ void Write2413(YM2413 *D,uint8_t R,uint8_t V)
       /* Done */
       break;
 
-    case 3: // instrument & volume - instrument ignored
+    case 3: /* instrument & volume - instrument ignored */
       if((C>8)||(V==D->R[R])) return;
       /* Register any volume changes */
       if((V^D->R[R])&0x0F)
